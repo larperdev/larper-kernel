@@ -1,0 +1,201 @@
+//! Page-table management for a dedicated higher-half window.
+//!
+//! The boot trampoline identity-maps the first 4 GiB with 2 MiB pages.  This
+//! module adds on-demand 4 KiB mappings under `0xFFFF_8000_0000_0000`, which
+//! uses PML4 slot 256 and does not disturb the kernel's identity map.
+
+use core::arch::asm;
+
+use crate::arch::cpu;
+use crate::memory::frames;
+
+pub const PAGE_SIZE: u64 = 4096;
+pub const HIGHER_HALF: u64 = 0xFFFF_8000_0000_0000;
+const ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+const HUGE_PAGE_MASK: u64 = 0x000F_FFFF_FFE0_0000;
+
+const PRESENT: u64 = 1 << 0;
+const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
+const HUGE: u64 = 1 << 7;
+
+pub type MapResult = Result<(), &'static str>;
+
+#[repr(C, align(4096))]
+struct PageTable {
+    entries: [u64; 512],
+}
+
+fn pml4_index(address: u64) -> usize {
+    ((address >> 39) & 0x1FF) as usize
+}
+
+fn pdpt_index(address: u64) -> usize {
+    ((address >> 30) & 0x1FF) as usize
+}
+
+fn pd_index(address: u64) -> usize {
+    ((address >> 21) & 0x1FF) as usize
+}
+
+fn pt_index(address: u64) -> usize {
+    ((address >> 12) & 0x1FF) as usize
+}
+
+unsafe fn zero_frame(frame: u64) {
+    core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize);
+}
+
+unsafe fn next_table(
+    table: *mut PageTable,
+    index: usize,
+    user: bool,
+) -> Result<*mut PageTable, &'static str> {
+    let entry = &mut (*table).entries[index];
+    if *entry & PRESENT == 0 {
+        let frame = frames::alloc_frame().ok_or("out of physical frames")?;
+        zero_frame(frame);
+        *entry = frame | PRESENT | WRITABLE | if user { USER } else { 0 };
+        return Ok(frame as *mut PageTable);
+    }
+    if *entry & HUGE != 0 {
+        return Err("cannot descend through a huge page");
+    }
+    if user {
+        *entry |= USER;
+    }
+    Ok((*entry & ADDRESS_MASK) as *mut PageTable)
+}
+
+unsafe fn table_if_present(entry: u64) -> Option<*mut PageTable> {
+    if entry & PRESENT == 0 || entry & HUGE != 0 {
+        None
+    } else {
+        Some((entry & ADDRESS_MASK) as *mut PageTable)
+    }
+}
+
+fn map_page_flags(virt: u64, phys: u64, writable: bool, user: bool) -> MapResult {
+    if !virt.is_multiple_of(PAGE_SIZE) || !phys.is_multiple_of(PAGE_SIZE) {
+        return Err("address is not page aligned");
+    }
+    if virt < HIGHER_HALF || (virt >> 48) != 0xFFFF {
+        return Err("virtual address is outside the higher-half window");
+    }
+
+    unsafe {
+        let cr3 = cpu::read_cr3() & ADDRESS_MASK;
+        let pml4 = cr3 as *mut PageTable;
+        let pdpt = next_table(pml4, pml4_index(virt), user)?;
+        let pd = next_table(pdpt, pdpt_index(virt), user)?;
+        let pt = next_table(pd, pd_index(virt), user)?;
+
+        let entry = &mut (*pt).entries[pt_index(virt)];
+        if *entry & PRESENT != 0 {
+            return Err("page is already mapped");
+        }
+        *entry = phys | PRESENT | if writable { WRITABLE } else { 0 } | if user { USER } else { 0 };
+        asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+    }
+    Ok(())
+}
+
+/// Map one aligned supervisor-only 4 KiB page in the higher-half window.
+pub fn map_page(virt: u64, phys: u64, writable: bool) -> MapResult {
+    map_page_flags(virt, phys, writable, false)
+}
+
+/// Map one aligned 4 KiB page that ring 3 is allowed to access.
+pub fn map_user_page(virt: u64, phys: u64, writable: bool) -> MapResult {
+    map_page_flags(virt, phys, writable, true)
+}
+
+/// Remove a 4 KiB mapping and return the physical frame, without freeing it.
+pub fn unmap_page(virt: u64) -> Option<u64> {
+    if !virt.is_multiple_of(PAGE_SIZE) || virt < HIGHER_HALF || (virt >> 48) != 0xFFFF {
+        return None;
+    }
+
+    unsafe {
+        let cr3 = cpu::read_cr3() & ADDRESS_MASK;
+        let pml4 = cr3 as *mut PageTable;
+        let pml4e = (*pml4).entries[pml4_index(virt)];
+        let pdpt = table_if_present(pml4e)?;
+        let pdpte = (*pdpt).entries[pdpt_index(virt)];
+        let pd = table_if_present(pdpte)?;
+        let pde = (*pd).entries[pd_index(virt)];
+        if pde & HUGE != 0 {
+            return None;
+        }
+        let pt = table_if_present(pde)?;
+        let pte = &mut (*pt).entries[pt_index(virt)];
+        if *pte & PRESENT == 0 {
+            return None;
+        }
+        let phys = *pte & ADDRESS_MASK;
+        *pte = 0;
+        asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        Some(phys)
+    }
+}
+
+/// Translate a virtual address through the current page tables.
+pub fn translate(virt: u64) -> Option<u64> {
+    if (virt >> 48) != 0 && (virt >> 48) != 0xFFFF {
+        return None;
+    }
+
+    unsafe {
+        let cr3 = cpu::read_cr3() & ADDRESS_MASK;
+        let pml4 = cr3 as *mut PageTable;
+        let pml4e = (*pml4).entries[pml4_index(virt)];
+        let pdpt = table_if_present(pml4e)?;
+        let pdpte = (*pdpt).entries[pdpt_index(virt)];
+        let pd = table_if_present(pdpte)?;
+        let pde = (*pd).entries[pd_index(virt)];
+        if pde & PRESENT == 0 {
+            return None;
+        }
+        if pde & HUGE != 0 {
+            return Some((pde & HUGE_PAGE_MASK) | (virt & 0x1F_FFFF));
+        }
+        let pt = table_if_present(pde)?;
+        let pte = (*pt).entries[pt_index(virt)];
+        if pte & PRESENT == 0 {
+            return None;
+        }
+        Some((pte & ADDRESS_MASK) | (virt & 0xFFF))
+    }
+}
+
+/// Exercise the higher-half mapping path with a real frame and a TLB flush.
+pub fn self_test() -> bool {
+    let frame = match frames::alloc_frame() {
+        Some(frame) => frame,
+        None => return false,
+    };
+    unsafe {
+        zero_frame(frame);
+    }
+
+    let virt = HIGHER_HALF;
+    let pattern = 0xD15E_A5E5_1234_5678u64;
+    if map_page(virt, frame, true).is_err() {
+        frames::free_frame(frame);
+        return false;
+    }
+
+    unsafe {
+        core::ptr::write_volatile(virt as *mut u64, pattern);
+        if core::ptr::read_volatile(virt as *const u64) != pattern {
+            return false;
+        }
+    }
+
+    let translated = translate(virt) == Some(frame);
+    let unmapped = unmap_page(virt) == Some(frame);
+    let gone = translate(virt).is_none();
+    let identity = translate(0x10_0000) == Some(0x10_0000);
+    frames::free_frame(frame);
+    translated && unmapped && gone && identity
+}

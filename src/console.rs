@@ -1,0 +1,126 @@
+use core::fmt;
+
+use crate::drivers::{framebuffer, serial, vga};
+use crate::multiboot::FramebufferInfo;
+use crate::sync::SpinLock;
+
+pub struct Console {
+    vga: vga::Writer,
+    framebuffer: framebuffer::Framebuffer,
+}
+
+impl Console {
+    const fn new() -> Self {
+        Self {
+            vga: vga::Writer::new(),
+            framebuffer: framebuffer::Framebuffer::new(),
+        }
+    }
+
+    fn write_byte(&mut self, byte: u8) {
+        self.vga.write_byte(byte);
+        self.framebuffer.write_byte(byte);
+        if byte == b'\n' {
+            serial::write_byte(b'\r');
+        }
+        serial::write_byte(byte);
+    }
+
+    fn set_color(&mut self, color: u8) {
+        self.vga.set_color(color);
+        self.framebuffer.set_vga_color(color);
+    }
+
+    fn clear(&mut self) {
+        self.vga.clear();
+        self.framebuffer.clear();
+        for byte in b"\x1b[2J\x1b[H" {
+            serial::write_byte(*byte);
+        }
+    }
+}
+
+impl fmt::Write for Console {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            self.write_byte(byte);
+        }
+        Ok(())
+    }
+}
+
+static CONSOLE: SpinLock<Console> = SpinLock::new(Console::new());
+
+pub fn init(framebuffer_info: Option<FramebufferInfo>) {
+    let mut console = CONSOLE.lock();
+    console.vga.clear();
+    if let Some(info) = framebuffer_info {
+        console.framebuffer.configure(info);
+    }
+    console.set_color(vga::COLOR_DEFAULT);
+}
+
+pub fn clear() {
+    CONSOLE.lock().clear();
+}
+
+pub fn write_bytes(bytes: &[u8]) {
+    let mut console = CONSOLE.lock();
+    for &byte in bytes {
+        console.write_byte(byte);
+    }
+}
+
+pub fn set_color(color: u8) {
+    CONSOLE.lock().set_color(color);
+}
+
+pub fn framebuffer_dimensions() -> Option<(usize, usize)> {
+    CONSOLE.lock().framebuffer.dimensions()
+}
+
+pub fn _print(args: fmt::Arguments<'_>) {
+    use fmt::Write;
+    let mut console = CONSOLE.lock();
+    let _ = console.write_fmt(args);
+}
+
+struct EmergencyWriter;
+
+impl fmt::Write for EmergencyWriter {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        serial::emergency_write_bytes(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Lock-free output for panics and fatal exceptions.
+pub fn emergency_print(args: fmt::Arguments<'_>) {
+    use fmt::Write;
+    let mut writer = EmergencyWriter;
+    let _ = writer.write_fmt(args);
+}
+
+/// Print a one-line summary to the VGA text buffer as well as serial.
+pub fn emergency_line(text: &str) {
+    vga::emergency_line(text);
+    serial::emergency_write_bytes(text.as_bytes());
+    serial::emergency_write_bytes(b"\n");
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::console::_print(format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! println {
+    () => {
+        $crate::print!("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::console::_print(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}

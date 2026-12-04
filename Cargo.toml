@@ -1,0 +1,19 @@
+[package]
+name = "larper-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "larper kernel: a small x86_64 operating system kernel written from scratch in Rust"
+license = "MIT"
+
+[dependencies]
+
+[profile.dev]
+panic = "abort"
+debug = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
+debug = true

@@ -1,0 +1,92 @@
+//! A tiny ring-3 init program and the kernel-side handoff into user mode.
+
+use core::arch::{asm, global_asm};
+use core::ptr;
+
+use crate::arch::gdt;
+use crate::memory::{frames, paging};
+use crate::println;
+
+global_asm!(include_str!("user_program.s"), options(att_syntax));
+global_asm!(include_str!("user_entry.s"), options(att_syntax));
+
+extern "C" {
+    static user_program_start: u8;
+    static user_program_end: u8;
+    fn user_mode_entry(entry: u64, stack: u64, cs: u64, ds: u64);
+    fn user_mode_resume();
+}
+
+pub const USER_CODE: u64 = paging::HIGHER_HALF;
+pub const USER_STACK: u64 = paging::HIGHER_HALF + paging::PAGE_SIZE;
+pub const USER_SIZE: u64 = paging::PAGE_SIZE * 2;
+
+/// Run the embedded init binary in ring 3.  Returns true when it exits through
+/// the syscall gate and control returns to the kernel shell.
+pub fn run() -> bool {
+    let start = unsafe { &user_program_start as *const u8 as usize };
+    let end = unsafe { &user_program_end as *const u8 as usize };
+    if end <= start || end - start > paging::PAGE_SIZE as usize {
+        return false;
+    }
+    let size = end - start;
+
+    let code_frame = match frames::alloc_frame() {
+        Some(frame) => frame,
+        None => return false,
+    };
+    let stack_frame = match frames::alloc_frame() {
+        Some(frame) => frame,
+        None => {
+            frames::free_frame(code_frame);
+            return false;
+        }
+    };
+
+    unsafe {
+        ptr::write_bytes(code_frame as *mut u8, 0, paging::PAGE_SIZE as usize);
+        ptr::write_bytes(stack_frame as *mut u8, 0, paging::PAGE_SIZE as usize);
+        ptr::copy_nonoverlapping(start as *const u8, code_frame as *mut u8, size);
+    }
+
+    if paging::map_user_page(USER_CODE, code_frame, false).is_err() {
+        frames::free_frame(code_frame);
+        frames::free_frame(stack_frame);
+        return false;
+    }
+    if paging::map_user_page(USER_STACK, stack_frame, true).is_err() {
+        let _ = paging::unmap_page(USER_CODE);
+        frames::free_frame(code_frame);
+        frames::free_frame(stack_frame);
+        return false;
+    }
+
+    println!("init: entering ring 3");
+    unsafe {
+        user_mode_entry(
+            USER_CODE,
+            USER_STACK + paging::PAGE_SIZE,
+            gdt::USER_CODE_SELECTOR as u64,
+            gdt::USER_DATA_SELECTOR as u64,
+        );
+    }
+    println!("init: returned to ring 0");
+
+    let _ = paging::unmap_page(USER_CODE);
+    let _ = paging::unmap_page(USER_STACK);
+    frames::free_frame(code_frame);
+    frames::free_frame(stack_frame);
+    true
+}
+
+/// Called from the syscall handler; abandons the user interrupt frame and
+/// restores the kernel state saved by user_mode_entry.
+pub fn exit_to_kernel() -> ! {
+    unsafe {
+        asm!("jmp {}", sym user_mode_resume, options(noreturn));
+    }
+}
+
+pub fn self_test() -> bool {
+    run()
+}

@@ -1,0 +1,118 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use core::arch::global_asm;
+
+global_asm!(include_str!("boot.s"), options(att_syntax));
+
+mod arch;
+mod console;
+mod drivers;
+mod input;
+mod larpfetch;
+mod memory;
+mod multiboot;
+mod selftest;
+mod shell;
+mod sync;
+mod syscall;
+mod user;
+
+use drivers::serial;
+use multiboot::{available_memory, BootInfo, MULTIBOOT2_BOOTLOADER_MAGIC};
+
+#[no_mangle]
+pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
+    serial::init();
+
+    let boot_info = if magic == MULTIBOOT2_BOOTLOADER_MAGIC {
+        BootInfo::new(boot_info_address)
+    } else {
+        None
+    };
+    console::init(boot_info.as_ref().and_then(|info| info.framebuffer()));
+
+    println!("larper kernel {}", env!("CARGO_PKG_VERSION"));
+    println!("x86_64 | no_std Rust | Multiboot2 | 4 GiB identity map");
+    match console::framebuffer_dimensions() {
+        Some((width, height)) => println!("display: {}x{} framebuffer", width, height),
+        None => println!("display: vga text / serial"),
+    }
+    println!();
+
+    if magic != MULTIBOOT2_BOOTLOADER_MAGIC {
+        console::emergency_line("invalid Multiboot2 magic");
+        console::emergency_print(format_args!(
+            "expected {:#x}, got {:#x}\n",
+            MULTIBOOT2_BOOTLOADER_MAGIC, magic
+        ));
+        arch::cpu::halt_forever();
+    }
+
+    let boot_info = match boot_info {
+        Some(info) => info,
+        None => {
+            console::emergency_line("invalid Multiboot2 boot information");
+            arch::cpu::halt_forever();
+        }
+    };
+
+    if let Some(name) = boot_info.bootloader_name {
+        println!("bootloader: {}", name);
+    }
+    if let Some(cmdline) = boot_info.cmdline {
+        if !cmdline.is_empty() {
+            println!("command line: {}", cmdline);
+        }
+    }
+
+    arch::gdt::init();
+    arch::idt::init();
+    arch::pic::init();
+    arch::pit::init();
+    arch::keyboard::init();
+    println!("cpu: GDT, TSS, IDT, PIC and PIT ready");
+
+    memory::frames::init(&boot_info);
+    memory::heap::init();
+
+    let (usable, largest) = available_memory(&boot_info);
+    let frame_stats = memory::frames::stats();
+    println!(
+        "memory: {} MiB usable, largest region {} MiB, {} MiB free in frames",
+        usable / (1024 * 1024),
+        largest / (1024 * 1024),
+        frame_stats.free_frames as u64 * memory::frames::FRAME_SIZE / (1024 * 1024)
+    );
+    println!(
+        "heap: {} KiB static arena, {} bytes free",
+        memory::heap::stats().heap_size / 1024,
+        memory::heap::stats().free
+    );
+
+    arch::interrupts::enable();
+    println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);
+    println!();
+
+    if boot_info.has_arg("selftest") {
+        selftest::run(true);
+    }
+
+    println!("boot: launching ring-3 init");
+    if !user::run() {
+        println!("boot: init failed to launch");
+    }
+    println!();
+
+    shell::run()
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    arch::interrupts::disable();
+    console::emergency_line("KERNEL PANIC");
+    console::emergency_print(format_args!("\n{}\n", info));
+    arch::cpu::halt_forever()
+}

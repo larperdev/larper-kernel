@@ -18,7 +18,7 @@ assembly, a bitmap physical-frame allocator, and a free-list kernel heap.
 - On-demand 4 KiB paging in a dedicated higher-half window
 - GDT with ring-0/ring-3 segments, a 64-bit TSS, and a double-fault IST stack
 - IDT with all 32 CPU exceptions, remapped 8259 PIC IRQs, and a DPL-3 syscall gate
-- Ring-3 init program, `int 0x80` write/ticks/exit syscalls, and return to kernel
+- Ring-3 init program, `int 0x80` write/ticks/exit/read-file syscalls, and return to kernel
 - Timer interrupts delivered while the CPU is running ring-3 code
 - PIT timer at 100 Hz, uptime tracking, PS/2 keyboard driver
 - UEFI/GOP linear framebuffer text console with an embedded 8x16 font
@@ -30,6 +30,8 @@ assembly, a bitmap physical-frame allocator, and a free-list kernel heap.
 - Bitmap frame allocator (4 KiB frames, 4 GiB addressable)
 - 1 MiB static heap with a coalescing free-list allocator
 - `alloc` support (`Box`, `Vec`, `String`, `format!`)
+- Volatile RAM filesystem visible to the shell and ring-3 init
+- Shell command history, arrow-key recall, tab completion, Ctrl-L/Ctrl-U
 - Interactive shell with memory, heap, CPU and timer diagnostics
 - `larpfetch` compact badge art side-by-side with system information
 - i8042 scan-code translation setup and a polling fallback for laptop keyboards
@@ -97,11 +99,17 @@ qemu-system-x86_64 \
 | --- | --- |
 | `help` | list commands |
 | `echo <text>` | print text |
-| `clear` | clear the VGA and serial consoles |
+| `clear` | clear the framebuffer, VGA, and serial consoles |
 | `version` | kernel version and build information |
 | `uptime` | milliseconds and PIT ticks since boot |
 | `date` | read the CMOS real-time clock |
 | `larpfetch` | 50-column larper badge plus system information |
+| `ls` | list ramfs files |
+| `cat <path>` | print a ramfs file |
+| `write <path> <text>` | create or overwrite a ramfs file |
+| `rm <path>` | delete a ramfs file |
+| `df` | show ramfs usage |
+| `history` | show command history |
 | `mem` | usable RAM, frame allocator, and paging information |
 | `heap` | heap statistics and free-list consistency check |
 | `pci`, `lspci` | enumerate PCI devices |
@@ -116,8 +124,8 @@ qemu-system-x86_64 \
 | `shutdown` | power off QEMU |
 | `halt` | halt the CPU |
 
-The kernel also prints to VGA text memory, but modern UEFI firmware usually
-leaves the display in a GOP graphics mode, so COM1 is the primary console.
+The console renders to the UEFI framebuffer when GRUB supplies one, with VGA
+text and COM1 as fallbacks.
 
 ## How it boots
 
@@ -128,12 +136,12 @@ leaves the display in a GOP graphics mode, so COM1 is the primary console.
    long mode.
 3. The trampoline sets up the stack, passes the Multiboot2 information address
    and magic value in the SysV ABI registers, and calls `kernel_main`.
-4. Rust initializes serial/VGA, the GDT/TSS, IDT, PIC, PIT, keyboard, frame
+4. Rust initializes serial/framebuffer/VGA, the GDT/TSS, IDT, PIC, PIT, keyboard, frame
    allocator, and heap. It then enables interrupts.
 5. GRUB's Multiboot2 framebuffer request selects a GOP mode. The kernel
    renders text with a built-in 8x16 font; VGA and COM1 remain fallbacks.
 6. The embedded init binary is copied into user pages, the CPU switches to
-   ring 3, and the init program uses `int 0x80` for write/ticks/exit. Timer
+   ring 3, and the init program uses `int 0x80` for write/ticks/exit and reads `/etc/motd` from ramfs. Timer
    interrupts are delivered through the TSS `rsp0` stack while it runs.
 7. Init exits back to the kernel, which starts the interactive shell. The
    self-test path exits QEMU through `isa-debug-exit` instead.
@@ -148,12 +156,13 @@ src/
   larpfetch.rs      badge art + system summary
   larpfetch_art.txt 50-column larper badge ASCII art
   selftest.rs       in-kernel runtime tests
-  syscall.rs        int 0x80 write/ticks/exit handlers
+  ramfs.rs          volatile RAM filesystem (shell + user syscall)
+  syscall.rs        int 0x80 file/write/ticks/exit handlers
   user.rs           ring-3 init loader and kernel handoff
   user_program.s    embedded ring-3 init program
   user_entry.s      ring-3 iret entry and kernel resume path
   multiboot.rs      Multiboot2 tag and memory-map parser
-  console.rs        serial + VGA console and print macros
+  console.rs        framebuffer + serial + VGA console and print macros
   input.rs          keyboard/serial input multiplexer
   sync.rs           spin lock and static-buffer helper
   arch/
@@ -215,6 +224,8 @@ scripts/
   controller is not supported by this diagnostic driver.
 - The heap is a fixed 1 MiB arena inside `.bss`. Frame allocator results are
   not used to grow it.
+- ramfs is volatile: files live in the kernel heap and are lost on reboot. It
+  is seeded with `/etc/motd`, `/etc/version`, and a user readme at boot.
 - The console renders through the UEFI framebuffer when GRUB supplies a tag,
   with VGA text and COM1 as fallbacks. The 8x16 font is embedded in the kernel.
 - The keyboard driver programs the i8042 controller for set-1 translation and
@@ -244,14 +255,16 @@ scripts/
 - the PIT interrupt path at 100 Hz
 - 4 KiB higher-half mapping, translation, and TLB invalidation
 - ring-3 entry, `int 0x80` syscalls, a timer interrupt in ring 3, and exit
+- ramfs write/read/remove, the userland motd read, shell history, and completion
 - heap alignment, contents, coalescing, accounting, and complete release
 - physical frame allocation, writes, double-free rejection, and cleanup
 - `Box`, `Vec`, `String`, and `format!` through the global allocator
 - a breakpoint exception round trip through the IDT
 
-The normal shell was also exercised interactively over both serial input and
-QEMU-injected PS/2 keyboard input; `panic` and a deliberate page fault were
-checked to ensure they print diagnostics and halt without a triple fault.
+The normal shell was also exercised interactively over serial and QEMU-injected
+PS/2 keyboard input, including up-arrow history recall, tab completion, and the
+ramfs commands; `panic` and a deliberate page fault were checked to ensure they
+print diagnostics and halt without a triple fault.
 `larpfetch` prints the 50-column badge art alongside live system details, so it
 fits an 80-column terminal, including the laptop framebuffer console.
 

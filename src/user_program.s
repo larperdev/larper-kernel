@@ -13,6 +13,25 @@ user_program_start:
     cmp %rax, %rbx
     je 1b
 
+    /* Read /etc/motd through the ramfs syscall, then print it. */
+    subq $256, %rsp
+    mov $4, %rax
+    lea motd_path(%rip), %rdi
+    mov $motd_path_end - motd_path, %rsi
+    mov %rsp, %rdx
+    mov $256, %rcx
+    int $0x80
+    cmpq $-1, %rax
+    je 2f
+    testq %rax, %rax
+    jz 2f
+    mov %rax, %rsi
+    mov %rsp, %rdi
+    mov $1, %rax
+    int $0x80
+2:
+    addq $256, %rsp
+
     /* sys_write(1, message, length) */
     mov $1, %rax
     lea user_message(%rip), %rdi
@@ -26,6 +45,10 @@ user_program_start:
 
 1:
     jmp 1b
+
+motd_path:
+    .ascii "/etc/motd"
+motd_path_end:
 
 user_message:
     .ascii "init: hello from ring 3\n"

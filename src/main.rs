@@ -14,6 +14,7 @@ mod input;
 mod larpfetch;
 mod memory;
 mod multiboot;
+mod ramfs;
 mod selftest;
 mod shell;
 mod sync;
@@ -77,6 +78,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
 
     memory::frames::init(&boot_info);
     memory::heap::init();
+    ramfs::init();
 
     let (usable, largest) = available_memory(&boot_info);
     let frame_stats = memory::frames::stats();

@@ -4,11 +4,93 @@ use crate::drivers::{ata, pci, vga};
 use crate::input;
 use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
+use crate::ramfs;
 use crate::selftest;
 use crate::user;
 use crate::{print, println};
 
 const LINE_SIZE: usize = 256;
+
+const HISTORY_SIZE: usize = 16;
+const COMMANDS: &[&str] = &[
+    "help",
+    "echo",
+    "clear",
+    "version",
+    "uptime",
+    "date",
+    "larpfetch",
+    "ls",
+    "cat",
+    "write",
+    "rm",
+    "df",
+    "mem",
+    "heap",
+    "pci",
+    "lspci",
+    "disks",
+    "hexdump",
+    "vm",
+    "cpu",
+    "ticks",
+    "test",
+    "ring3",
+    "user",
+    "history",
+    "reboot",
+    "shutdown",
+    "poweroff",
+    "halt",
+    "panic",
+];
+
+struct History {
+    entries: [[u8; LINE_SIZE]; HISTORY_SIZE],
+    lengths: [usize; HISTORY_SIZE],
+    count: usize,
+    next: usize,
+}
+
+impl History {
+    const fn new() -> Self {
+        Self {
+            entries: [[0; LINE_SIZE]; HISTORY_SIZE],
+            lengths: [0; HISTORY_SIZE],
+            count: 0,
+            next: 0,
+        }
+    }
+
+    fn add(&mut self, line: &[u8]) {
+        if line.is_empty() {
+            return;
+        }
+        let length = line.len().min(LINE_SIZE - 1);
+        self.entries[self.next][..length].copy_from_slice(&line[..length]);
+        self.lengths[self.next] = length;
+        self.next = (self.next + 1) % HISTORY_SIZE;
+        self.count = (self.count + 1).min(HISTORY_SIZE);
+    }
+
+    fn get(&self, from_newest: usize) -> Option<&[u8]> {
+        if from_newest >= self.count {
+            return None;
+        }
+        let index = (self.next + HISTORY_SIZE - 1 - from_newest) % HISTORY_SIZE;
+        Some(&self.entries[index][..self.lengths[index]])
+    }
+
+    fn print(&self) {
+        for index in (0..self.count).rev() {
+            if let Some(entry) = self.get(index) {
+                print!("{:2}  ", self.count - index);
+                console::write_bytes(entry);
+                println!();
+            }
+        }
+    }
+}
 
 pub fn run() -> ! {
     println!();
@@ -16,8 +98,9 @@ pub fn run() -> ! {
     println!();
 
     let mut line = [0u8; LINE_SIZE];
+    let mut history = History::new();
     loop {
-        let length = read_line(&mut line);
+        let length = read_line(&mut line, &mut history);
         if length == 0 {
             continue;
         }
@@ -25,13 +108,14 @@ pub fn run() -> ! {
         if command.is_empty() {
             continue;
         }
-        execute(command);
+        execute(command, &history);
     }
 }
 
-fn read_line(buffer: &mut [u8; LINE_SIZE]) -> usize {
+fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
     let mut length = 0usize;
     let mut escape_state = 0u8;
+    let mut history_position = 0usize;
     prompt();
 
     loop {
@@ -43,18 +127,29 @@ fn read_line(buffer: &mut [u8; LINE_SIZE]) -> usize {
         };
 
         if escape_state != 0 {
-            escape_state = match (escape_state, byte) {
-                (1, b'[') => 2,
-                (1, _) => 0,
-                (2, b'0'..=b'9') | (2, b';') => 2,
-                _ => 0,
-            };
+            match (escape_state, byte) {
+                (1, b'[') => escape_state = 2,
+                (2, b'A') => {
+                    escape_state = 0;
+                    history_previous(history, &mut history_position, buffer, &mut length);
+                }
+                (2, b'B') => {
+                    escape_state = 0;
+                    history_next(history, &mut history_position, buffer, &mut length);
+                }
+                (2, b'C') | (2, b'D') => {
+                    escape_state = 0;
+                }
+                (2, b'0'..=b'9') | (2, b';') => {}
+                _ => escape_state = 0,
+            }
             continue;
         }
 
         match byte {
             b'\r' | b'\n' => {
                 println!();
+                history.add(&buffer[..length]);
                 return length;
             }
             0x7F | 0x08 => {
@@ -62,23 +157,121 @@ fn read_line(buffer: &mut [u8; LINE_SIZE]) -> usize {
                     length -= 1;
                     print!("\x08 \x08");
                 }
+                history_position = 0;
             }
             0x03 => {
                 println!("^C");
                 length = 0;
+                history_position = 0;
                 prompt();
             }
+            0x0C => {
+                console::clear();
+                prompt();
+                console::write_bytes(&buffer[..length]);
+            }
+            0x15 => {
+                replace_line(buffer, &mut length, b"");
+                history_position = 0;
+            }
+            0x09 => {
+                complete_command(buffer, &mut length);
+            }
             0x1B => {
-                // Swallow the rest of an ANSI arrow/function-key sequence.
                 escape_state = 1;
             }
             byte if (0x20..0x7F).contains(&byte) && length + 1 < LINE_SIZE => {
                 buffer[length] = byte;
                 length += 1;
+                history_position = 0;
                 print!("{}", byte as char);
             }
             _ => {}
         }
+    }
+}
+
+fn replace_line(buffer: &mut [u8; LINE_SIZE], length: &mut usize, new: &[u8]) {
+    for _ in 0..*length {
+        print!("\x08 \x08");
+    }
+    *length = new.len().min(LINE_SIZE - 1);
+    buffer[..*length].copy_from_slice(&new[..*length]);
+    console::write_bytes(&buffer[..*length]);
+}
+
+fn history_previous(
+    history: &History,
+    position: &mut usize,
+    buffer: &mut [u8; LINE_SIZE],
+    length: &mut usize,
+) {
+    if *position < history.count {
+        *position += 1;
+        if let Some(entry) = history.get(*position - 1) {
+            replace_line(buffer, length, entry);
+        }
+    }
+}
+
+fn history_next(
+    history: &History,
+    position: &mut usize,
+    buffer: &mut [u8; LINE_SIZE],
+    length: &mut usize,
+) {
+    if *position > 0 {
+        *position -= 1;
+        if *position == 0 {
+            replace_line(buffer, length, b"");
+        } else if let Some(entry) = history.get(*position - 1) {
+            replace_line(buffer, length, entry);
+        }
+    }
+}
+
+fn complete_command(buffer: &mut [u8; LINE_SIZE], length: &mut usize) {
+    let prefix_length = *length;
+    let prefix = &buffer[..prefix_length];
+    if prefix.iter().any(|byte| byte.is_ascii_whitespace()) {
+        return;
+    }
+    let mut matches = 0usize;
+    let mut first = "";
+    let mut common: &[u8] = &[];
+    for command in COMMANDS {
+        if command.as_bytes().starts_with(prefix) {
+            if matches == 0 {
+                first = command;
+                common = command.as_bytes();
+            } else {
+                let shared = common
+                    .iter()
+                    .zip(command.as_bytes())
+                    .take_while(|(left, right)| left == right)
+                    .count();
+                common = &common[..shared];
+            }
+            matches += 1;
+        }
+    }
+
+    if matches == 1 {
+        append_bytes(buffer, length, &first.as_bytes()[prefix_length..]);
+        append_bytes(buffer, length, b" ");
+    } else if matches > 1 && common.len() > prefix_length {
+        append_bytes(buffer, length, &common[prefix_length..]);
+    }
+}
+
+fn append_bytes(buffer: &mut [u8; LINE_SIZE], length: &mut usize, bytes: &[u8]) {
+    for &byte in bytes {
+        if *length + 1 >= LINE_SIZE {
+            break;
+        }
+        buffer[*length] = byte;
+        *length += 1;
+        print!("{}", byte as char);
     }
 }
 
@@ -88,7 +281,7 @@ fn prompt() {
     console::set_color(vga::COLOR_DEFAULT);
 }
 
-fn execute(command: &str) {
+fn execute(command: &str, history: &History) {
     let mut parts = command.splitn(2, |c: char| c.is_ascii_whitespace());
     let name = parts.next().unwrap_or("");
     let rest = parts.next().unwrap_or("").trim();
@@ -117,6 +310,12 @@ fn execute(command: &str) {
         }
         "date" => date(),
         "larpfetch" => larpfetch::run(),
+        "ls" => list_files(),
+        "cat" => cat_file(rest),
+        "write" => write_file(rest),
+        "rm" => remove_file(rest),
+        "df" => filesystem_info(),
+        "history" => history.print(),
         "mem" => memory_info(),
         "heap" => heap_info(),
         "pci" | "lspci" => pci_info(),
@@ -206,6 +405,59 @@ fn heap_info() {
     println!(
         "consistency: {}",
         if heap::check() { "ok" } else { "CORRUPT" }
+    );
+}
+
+fn list_files() {
+    let count = ramfs::for_each(|path, size| println!("{:>6}  {}", size, path));
+    if count == 0 {
+        println!("ramfs is empty");
+    }
+}
+
+fn cat_file(path: &str) {
+    if path.is_empty() {
+        println!("usage: cat <path>");
+        return;
+    }
+    if !ramfs::cat(path) {
+        println!("no such file: {}", path);
+    }
+}
+
+fn write_file(arguments: &str) {
+    let split = arguments
+        .find(|character: char| character.is_ascii_whitespace())
+        .unwrap_or(arguments.len());
+    let path = &arguments[..split];
+    let text = arguments[split..].trim_start();
+    if path.is_empty() {
+        println!("usage: write <path> <text>");
+        return;
+    }
+    match ramfs::write(path, text.as_bytes()) {
+        Ok(()) => println!("wrote {} bytes to {}", text.len(), path),
+        Err(error) => println!("write failed: {}", error),
+    }
+}
+
+fn remove_file(path: &str) {
+    if path.is_empty() {
+        println!("usage: rm <path>");
+        return;
+    }
+    if ramfs::remove(path) {
+        println!("removed {}", path);
+    } else {
+        println!("no such file: {}", path);
+    }
+}
+
+fn filesystem_info() {
+    let (files, used, total) = ramfs::stats();
+    println!(
+        "ramfs: {} file(s), {} bytes used, {} bytes capacity",
+        files, used, total
     );
 }
 
@@ -326,6 +578,12 @@ fn help() {
     println!("  uptime            time since boot");
     println!("  date              read the CMOS real-time clock");
     println!("  larpfetch         show the larper badge and system info");
+    println!("  ls                list ramfs files");
+    println!("  cat <path>        print a ramfs file");
+    println!("  write <path> <t>  create or overwrite a ramfs file");
+    println!("  rm <path>         delete a ramfs file");
+    println!("  df                show ramfs usage");
+    println!("  history           show command history");
     println!("  mem               physical memory and paging info");
     println!("  heap              kernel heap statistics");
     println!("  pci / lspci       enumerate PCI devices");

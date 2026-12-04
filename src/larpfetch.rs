@@ -2,6 +2,7 @@ use crate::arch::{cpu, pit, rtc};
 use crate::console;
 use crate::drivers::{ata, pci};
 use crate::memory::{frames, heap};
+use crate::ramfs;
 use crate::{print, println};
 
 const ART: &str = include_str!("larpfetch_art.txt");
@@ -34,6 +35,7 @@ pub fn run() {
     let disk_mib = ata::first_disk().map(|disk| disk.sectors / 2048);
     let pci_count = pci::count();
     let clock = rtc::read();
+    let (files, used, capacity) = ramfs::stats();
 
     for (index, line) in ART.lines().enumerate() {
         print!("{:<52}", line.trim_end());
@@ -50,29 +52,26 @@ pub fn run() {
                 memory.free_frames as u64 * frames::FRAME_SIZE / (1024 * 1024),
                 memory.total_frames as u64 * frames::FRAME_SIZE / (1024 * 1024)
             ),
-            8 => println!(
-                "heap:  {}/{} KiB",
-                heap.allocated / 1024,
-                heap.heap_size / 1024
-            ),
-            9 => match disk_mib {
+            8 => println!("heap:  {}B/{}K", heap.allocated, heap.heap_size / 1024),
+            9 => println!("fs:    {}B/{}K {} files", used, capacity / 1024, files),
+            10 => match disk_mib {
                 Some(mib) => println!("disk:  {} MiB", mib),
                 None => println!("disk:  none"),
             },
-            10 => println!("pci:   {} devices", pci_count),
-            11 => match clock {
+            11 => println!("pci:   {} devices", pci_count),
+            12 => match clock {
                 Some(time) => println!(
                     "rtc:   {:04}-{:02}-{:02} {:02}:{:02}",
                     time.year, time.month, time.day, time.hour, time.minute
                 ),
                 None => println!("rtc:   unavailable"),
             },
-            12 => println!("mode:  ring3 init"),
-            13 => match console::framebuffer_dimensions() {
+            13 => println!("mode:  ring3 init"),
+            14 => match console::framebuffer_dimensions() {
                 Some((width, height)) => println!("disp:  {}x{} fb", width, height),
                 None => println!("disp:  80x25 vga"),
             },
-            14 => println!("shell: larp-sh"),
+            15 => println!("shell: larp-sh"),
             _ => println!(),
         }
     }

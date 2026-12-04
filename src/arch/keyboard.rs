@@ -176,12 +176,19 @@ fn handle_code(code: u8) {
     }
 
     if EXTENDED.swap(false, Ordering::Relaxed) {
-        // Keypad Enter is the only extended key the shell cares about.
-        if code == 0x1C && !unsafe { (*PRESSED.get())[code as usize] } {
+        if code < 0x80 {
+            if unsafe { (*PRESSED.get())[code as usize] } {
+                return;
+            }
             unsafe {
                 (*PRESSED.get())[code as usize] = true;
             }
-            QUEUE.push(b'\n');
+        }
+        match code {
+            0x1C => QUEUE.push(b'\n'),                  // keypad Enter
+            0x48 => push_sequence(&[0x1B, b'[', b'A']), // up
+            0x50 => push_sequence(&[0x1B, b'[', b'B']), // down
+            _ => {}
         }
         return;
     }
@@ -216,6 +223,12 @@ fn handle_code(code: u8) {
                 }
             }
         }
+    }
+}
+
+fn push_sequence(bytes: &[u8]) {
+    for &byte in bytes {
+        QUEUE.push(byte);
     }
 }
 

@@ -7,12 +7,14 @@ use crate::arch::{cpu, gdt, idt, interrupts, keyboard, pit, rtc};
 use crate::drivers::{ata, pci};
 use crate::memory::{frames, heap, paging};
 use crate::println;
+use crate::ramfs;
 use crate::user;
 
 pub fn run(automatic: bool) -> bool {
     println!();
     println!("=== larper kernel self-test ===");
     let mut failures = 0usize;
+    let heap_baseline = heap::stats().allocated;
 
     test(
         &mut failures,
@@ -45,7 +47,7 @@ pub fn run(automatic: bool) -> bool {
     test(
         &mut failures,
         "heap fully released",
-        heap::stats().allocated == 0,
+        heap::stats().allocated == heap_baseline,
     );
 
     test(&mut failures, "frame allocator", frame_test());
@@ -58,13 +60,14 @@ pub fn run(automatic: bool) -> bool {
     test(
         &mut failures,
         "heap consistent after alloc types",
-        heap::check() && heap::stats().allocated == 0,
+        heap::check() && heap::stats().allocated == heap_baseline,
     );
     test(
         &mut failures,
         "breakpoint exception returns",
         breakpoint_test(),
     );
+    test(&mut failures, "ramfs", ramfs::self_test());
     test(&mut failures, "ring-3 init round trip", user::self_test());
 
     let passed = failures == 0;
@@ -185,7 +188,7 @@ fn coalescing_test() -> bool {
     drop(blocks);
     drop(filler);
 
-    heap::check() && heap::stats().allocated == 0
+    heap::check()
 }
 
 fn frame_test() -> bool {

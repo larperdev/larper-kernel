@@ -60,6 +60,8 @@ graphical environment.
 - Real NNUE evaluation: the 132 MiB net is loaded as a Multiboot module,
   mapped read-only into the search process, and parsed into the in-process
   network (142 MiB) without copying the file
+- FEN parser, legal-move application, and the standard 51-position Stockfish
+  bench; depth 6 reproduces upstream exactly (59,450 nodes, all bestmoves)
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -319,9 +321,13 @@ scripts/             build, USB image, run, test
   interfaces; real time management, FEN/move input, UCI, and engine threads
   are not connected yet.
 - The NNUE module must be passed by GRUB (`boot/grub-nnue.cfg`) and is mapped
-  into the search process read-only.  The `sfsearch` harness is
-  start-position-only, fixed depth 6; it validates NNUE loading and search
-  traversal, not full playing strength.  `stockfish` still runs perft.
+  into the search process read-only.  `sfsearch` currently runs the standard
+  51-position upstream bench at depth 6; it validates NNUE loading, FEN/move
+  parsing, search, and move choice.  UCI, adjustable time/depth limits, the
+  persistent engine service, and engine threads are next.
+- The vendored engine reports version `dev` and targets net
+  `nn-cffaa7088d7d`; it follows current upstream master rather than the older
+  Stockfish 17 release nets.
 - The btop dashboard asks the kernel for a `SysInfo` snapshot and up to 12
   task records.  `SYS_YIELD` counts time spent halted as idle, so the CPU
   percentage reflects actual work rather than time spent waiting for input.
@@ -441,9 +447,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - SMP user mode: `apuspawn` loads the worker ELF into three independent
   address spaces; each runs in ring 3 on its AP, receives ticks, and exits
   with status 7 after its 1500-tick loop; LAPIC ticks keep advancing
-- Stockfish NNUE search: with the 132 MiB module, `sfsearch` prints
-  `stockfish 17 search core`, `nnue loaded: 131 MiB`, depth 1-6 NNUE scores,
-  `bestmove e2e4`, and exits with status 0
+- Stockfish NNUE bench: with the 132 MiB module, `sfsearch` loads the net and
+  runs the standard 51-position depth-6 bench; total `59450` nodes and all 51
+  bestmoves match upstream Stockfish built from the same source and net
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

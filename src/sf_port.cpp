@@ -151,8 +151,7 @@ void ThreadPool::start_thinking(const OptionsMap& options,
     worker.nmpMinPly = 0;
     worker.rootDepth = 0;
     worker.rootMoves = rootMoves;
-    worker.rootPos.set_start();
-    worker.rootPos.copy_state_infos(pos);
+    worker.rootPos.copy_from(pos);
     worker.tbConfig = tbConfig;
     main->start_searching();
 }
@@ -231,16 +230,3 @@ Config rank_root_moves(const OptionsMap&, Position&, Search::RootMoves&, bool, c
 
 }  // namespace Stockfish
 
-std::string Stockfish::Position::fen() const {
-    return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-}
-
-std::optional<Stockfish::PositionSetError> Stockfish::Position::set(const std::string&, bool) {
-    set_start();
-    return std::nullopt;
-}
-
-std::optional<Stockfish::PositionSetError> Stockfish::Position::set(const std::string&, Color) {
-    set_start();
-    return std::nullopt;
-}

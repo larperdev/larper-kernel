@@ -292,6 +292,7 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
             "sfs_pp_3wide.o",
         ),
         ("src/sf_network_port.cpp", "sfs_network_port.o"),
+        ("src/sf_position_port.cpp", "sfs_position_port.o"),
         ("src/sf_port.cpp", "sfs_port.o"),
         ("src/stockfish_search.cpp", "sfs_main.o"),
     ];
@@ -370,6 +371,9 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
             out.join("sfs_k32h3.o").to_str().expect("OUT_DIR path"),
             out.join("sfs_pp_3wide.o").to_str().expect("OUT_DIR path"),
             out.join("sfs_network_port.o")
+                .to_str()
+                .expect("OUT_DIR path"),
+            out.join("sfs_position_port.o")
                 .to_str()
                 .expect("OUT_DIR path"),
             out.join("sfs_port.o").to_str().expect("OUT_DIR path"),

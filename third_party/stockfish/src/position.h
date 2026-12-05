@@ -93,6 +93,7 @@ class Position {
     void set_start();
     std::optional<PositionSetError> set(const std::string& code, Color c);
     std::string                     fen() const;
+    void                            copy_from(const Position& other);
 
     // Position representation
     Bitboard pieces() const;  // All pieces

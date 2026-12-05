@@ -93,6 +93,13 @@ pub fn read_cr3() -> u64 {
     value
 }
 
+#[inline]
+pub fn write_cr3(value: u64) {
+    unsafe {
+        asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
 pub fn halt_forever() -> ! {
     loop {
         unsafe {

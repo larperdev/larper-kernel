@@ -3,6 +3,7 @@ use crate::console;
 use crate::desktop;
 use crate::drivers::{ata, pci, vga};
 use crate::input;
+use crate::job;
 use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
 use crate::ramfs;
@@ -46,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "sleep",
     "sched",
     "schedtest",
+    "uspawn",
     "ring3",
     "user",
     "history",
@@ -111,6 +113,7 @@ pub fn run() -> ! {
     let mut line = [0u8; LINE_SIZE];
     let mut history = History::new();
     loop {
+        job::poll();
         let length = read_line(&mut line, &mut history);
         if length == 0 {
             continue;
@@ -139,6 +142,7 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
                 break byte;
             }
             ui::tick();
+            job::poll();
             let phase = pit::ticks() / 50;
             if phase != blink_phase {
                 blink_phase = phase;
@@ -353,6 +357,10 @@ fn execute(command: &str, history: &History) {
         }
         "sleep" => sleep_task(rest),
         "sched" => scheduler_stats(),
+        "uspawn" => match job::spawn() {
+            Ok(id) => println!("started background user task {}", id),
+            Err(error) => println!("uspawn: {}", error),
+        },
         "schedtest" => {
             if sched::self_test() {
                 println!("scheduler self-test: PASS");
@@ -676,11 +684,15 @@ fn sleep_task(argument: &str) {
 fn scheduler_stats() {
     let stats = sched::stats();
     println!(
-        "scheduler: {} tasks, {} switches, {} preemptions ({} ring 3), {} ticks",
-        stats.tasks, stats.switches, stats.preemptions, stats.user_preemptions, stats.timer_ticks
+        "scheduler: {} tasks, {} switches, {} ticks",
+        stats.tasks, stats.switches, stats.timer_ticks
     );
-    if stats.user_active {
-        println!("scheduler: one user task is active");
+    println!(
+        "preemptions: {} total, {} from ring 3, {} user exits",
+        stats.preemptions, stats.user_preemptions, stats.user_exits
+    );
+    if stats.foreground_active {
+        println!("scheduler: a foreground user task is active");
     }
     if !stats.started {
         println!("scheduler is not started");
@@ -721,6 +733,7 @@ fn help() {
     println!("  sleep <ms>        block the current kernel thread");
     println!("  sched             scheduler statistics");
     println!("  schedtest         run the multitasking self-test");
+    println!("  uspawn            start the background ring-3 worker process");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

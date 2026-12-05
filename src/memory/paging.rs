@@ -110,17 +110,32 @@ unsafe fn table_if_present(entry: u64) -> Option<*mut PageTable> {
     }
 }
 
-fn map_page_flags(virt: u64, phys: u64, writable: bool, user: bool) -> MapResult {
+/// Create a process PML4 that shares only the kernel identity map.
+pub fn create_address_space() -> Option<u64> {
+    let root = frames::alloc_frame()?;
+    unsafe {
+        zero_frame(root);
+        let kernel = cpu::read_cr3() & ADDRESS_MASK;
+        let source = kernel as *const PageTable;
+        let target = root as *mut PageTable;
+        (*target).entries[0] = (*source).entries[0];
+    }
+    Some(root)
+}
+
+fn map_page_flags_in(root: u64, virt: u64, phys: u64, writable: bool, user: bool) -> MapResult {
     if !virt.is_multiple_of(PAGE_SIZE) || !phys.is_multiple_of(PAGE_SIZE) {
         return Err("address is not page aligned");
     }
     if virt < HIGHER_HALF || (virt >> 48) != 0xFFFF {
         return Err("virtual address is outside the higher-half window");
     }
+    if root & (PAGE_SIZE - 1) != 0 {
+        return Err("page-table root is not aligned");
+    }
 
     unsafe {
-        let cr3 = cpu::read_cr3() & ADDRESS_MASK;
-        let pml4 = cr3 as *mut PageTable;
+        let pml4 = (root & ADDRESS_MASK) as *mut PageTable;
         let pdpt = next_table(pml4, pml4_index(virt), user)?;
         let pd = next_table(pdpt, pdpt_index(virt), user)?;
         let pt = next_table(pd, pd_index(virt), user)?;
@@ -130,9 +145,52 @@ fn map_page_flags(virt: u64, phys: u64, writable: bool, user: bool) -> MapResult
             return Err("page is already mapped");
         }
         *entry = phys | PRESENT | if writable { WRITABLE } else { 0 } | if user { USER } else { 0 };
-        asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        if root == (cpu::read_cr3() & ADDRESS_MASK) {
+            asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        }
     }
     Ok(())
+}
+
+fn map_page_flags(virt: u64, phys: u64, writable: bool, user: bool) -> MapResult {
+    map_page_flags_in(cpu::read_cr3() & ADDRESS_MASK, virt, phys, writable, user)
+}
+
+/// Map one 4 KiB page into a specific process PML4.
+pub fn map_user_page_in(root: u64, virt: u64, phys: u64, writable: bool) -> MapResult {
+    map_page_flags_in(root, virt, phys, writable, true)
+}
+
+unsafe fn free_table(table: u64, level: u8) {
+    let table = (table & ADDRESS_MASK) as *mut PageTable;
+    for entry in &mut (*table).entries {
+        if *entry & PRESENT == 0 || *entry & HUGE != 0 {
+            continue;
+        }
+        if level > 1 {
+            free_table(*entry, level - 1);
+        }
+    }
+    frames::free_frame(table as u64);
+}
+
+/// Free a process PML4 and all process-owned page-table frames.  Data frames
+/// and the shared kernel identity map are left alone; the caller owns those.
+pub fn destroy_address_space(root: u64) {
+    if root & (PAGE_SIZE - 1) != 0 || root == (cpu::read_cr3() & ADDRESS_MASK) {
+        return;
+    }
+    unsafe {
+        let pml4 = (root & ADDRESS_MASK) as *mut PageTable;
+        for index in 1..512 {
+            let entry = (*pml4).entries[index];
+            if entry & PRESENT == 0 || entry & HUGE != 0 {
+                continue;
+            }
+            free_table(entry, 3);
+        }
+    }
+    frames::free_frame(root & ADDRESS_MASK);
 }
 
 /// Map one aligned supervisor-only 4 KiB page in the higher-half window.

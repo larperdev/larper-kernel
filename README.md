@@ -42,7 +42,10 @@ graphical environment.
   with per-task stacks, saved register state, FPU/FXSAVE state, and an idle task
 - Per-task TSS.rsp0 kernel stacks, so timer interrupts taken in ring 3 can
   preempt the desktop and resume its user context with iretq
+- Per-process PML4/CR3 address spaces sharing only the kernel identity map
 - 100 Hz timer preemption plus `sleep`, `yield`, `spawn`, `kill`, and `ps`
+- `uspawn` starts a background ring-3 worker in its own address space while the
+  desktop is also running; the worker can be killed and its frames reaped
 - `SYS_YIELD` cooperatively hands the CPU to kernel threads and halts when the
   run queue is empty, instead of spinning at 100% CPU
 - 64 GiB bitmap frame allocator; no artificial 4 GiB RAM limit
@@ -131,6 +134,7 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `kill <id>` | stop a task created with `spawn` |
 | `yield`, `sleep <ms>` | yield or block the current kernel thread |
 | `sched`, `schedtest` | scheduler statistics and multitasking self-test |
+| `uspawn` | start the background ring-3 worker process |
 | `mem`, `heap`, `pci`, `disks`, `hexdump`, `vm`, `cpu` | diagnostics |
 | `mouse` | dump the last raw PS/2 mouse packets |
 | `reboot`, `shutdown`, `halt` | power controls |
@@ -141,8 +145,11 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 src/
   boot.s            Multiboot2 header and 32->64-bit trampoline
   main.rs           kernel entry and boot sequence
-  desktop.rs        kernel-side ELF loader/launcher for the userspace desktop
+  desktop.rs        launcher for the userspace desktop
   desktop_user.rs   ring-3 desktop source (compiled by build.rs)
+  process.rs        per-process ELF loader and address-space lifetime
+  job.rs            background user-process job and address-space reaping
+  user_worker.rs    background ring-3 worker source (compiled by build.rs)
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -170,11 +177,19 @@ scripts/             build, USB image, run, test
   never-yielding worker is still preempted by the timer.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
   is switched with the task, so a 100 Hz timer interrupt in ring 3 can
-  preempt the desktop, run a kernel thread, and resume the desktop's user
-  context with iretq.  Its `SYS_YIELD` also hands the CPU to ready threads.
-- Only one ring-3 user task runs at a time and it shares the kernel's single
-  address-space layout.  Per-process CR3, multiple concurrent user processes,
-  and a multi-process window server are not implemented yet.
+  preempt the desktop, run a kernel thread or another user process, and
+  resume the desktop's user context with iretq.  Its `SYS_YIELD` also hands
+  the CPU to ready threads.
+- Every user process has its own PML4.  The process PML4 copies only the
+  kernel's identity-map entry, so kernel code, stacks, and physical-frame
+  access remain available while the user window at `0xFFFF8000_0000_0000`
+  is private to that process.  CR3 is switched with the task; user and kernel
+  tasks therefore have isolated user mappings.
+- The foreground desktop is waited on by `desktop::run`.  `uspawn` starts a
+  second, independent user process from an embedded worker ELF and tracks it
+  in `job.rs`; when its scheduler task exits, the next shell poll frees its
+  data frames and page tables.  There is no userland `fork`/`exec`, IPC, or
+  window server yet, and only one background job is tracked at a time.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -218,6 +233,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Framebuffer text at the actual GOP resolution and a userspace terminal
 - Three kernel workers preempted round-robin while the shell stays responsive
 - The ring-3 desktop timer-preempted alongside a background worker
+- Desktop and background worker running concurrently in separate PML4s; the
+  worker's runtime ticks increased from 47 to 610 while the desktop was open
+- `kill <worker>` and a fresh `uspawn` reaping and recreating its address space
 - Desktop relaunch after a sync `ring3` run, with the same worker still active
 - `sleep 300` blocking the shell for 30 PIT ticks while workers keep running
 - One keypress producing one character; no legacy ATA probe on q35/AHCI

@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -13,12 +13,43 @@ fn main() {
     println!("cargo:rerun-if-changed=src/boot.s");
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let user_elf = out.join("desktop.elf");
     let rustc = env::var("RUSTC").expect("RUSTC");
+    build_user(
+        &rustc,
+        &manifest,
+        &out,
+        "desktop_user",
+        "src/desktop_user.rs",
+        "desktop.elf",
+    );
+    build_user(
+        &rustc,
+        &manifest,
+        &out,
+        "user_worker",
+        "src/user_worker.rs",
+        "worker.elf",
+    );
+
+    println!("cargo:rerun-if-changed=src/desktop_user.rs");
+    println!("cargo:rerun-if-changed=src/user_worker.rs");
+    println!("cargo:rerun-if-changed=userspace.ld");
+    println!("cargo:rerun-if-changed=src/font8x16.bin");
+}
+
+fn build_user(
+    rustc: &str,
+    manifest: &str,
+    out: &Path,
+    crate_name: &str,
+    source: &str,
+    output: &str,
+) {
+    let output = out.join(output);
     let status = Command::new(rustc)
         .args([
             "--edition=2021",
-            "--crate-name=desktop_user",
+            &format!("--crate-name={crate_name}"),
             "--crate-type=bin",
             "--target=x86_64-unknown-none",
             "-C",
@@ -44,16 +75,12 @@ fn main() {
             "-C",
             "link-arg=-zmax-page-size=0x1000",
             "-o",
-            user_elf.to_str().expect("OUT_DIR path"),
-            &format!("{manifest}/src/desktop_user.rs"),
+            output.to_str().expect("OUT_DIR path"),
+            &format!("{manifest}/{source}"),
         ])
         .status()
-        .expect("failed to run rustc for the userspace desktop");
+        .unwrap_or_else(|_| panic!("failed to run rustc for {crate_name}"));
     if !status.success() {
-        panic!("userspace desktop compilation failed");
+        panic!("{crate_name} compilation failed");
     }
-
-    println!("cargo:rerun-if-changed=src/desktop_user.rs");
-    println!("cargo:rerun-if-changed=userspace.ld");
-    println!("cargo:rerun-if-changed=src/font8x16.bin");
 }

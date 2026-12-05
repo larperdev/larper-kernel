@@ -33,6 +33,9 @@ struct UserMouseInfo {
     dx: i32,
     dy: i32,
     buttons: u32,
+    press_dx: i32,
+    press_dy: i32,
+    pressed: u32,
 }
 
 pub fn dispatch(frame: *mut InterruptFrame) {
@@ -50,8 +53,15 @@ pub fn dispatch(frame: *mut InterruptFrame) {
             .unwrap_or(u64::MAX),
         SYS_MOUSE => sys_mouse(frame.rdi),
         SYS_YIELD => {
-            unsafe {
-                core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+            let switched = if crate::sched::started() {
+                crate::sched::yield_now()
+            } else {
+                false
+            };
+            if !switched {
+                unsafe {
+                    core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+                }
             }
             0
         }
@@ -117,10 +127,14 @@ fn sys_mouse(pointer: u64) -> u64 {
         return u64::MAX;
     }
     let (dx, dy) = mouse::take_delta();
+    let (press_dx, press_dy, pressed) = mouse::take_press();
     let info = UserMouseInfo {
         dx,
         dy,
         buttons: mouse::buttons() as u32,
+        press_dx,
+        press_dy,
+        pressed: pressed as u32,
     };
     unsafe {
         (pointer as *mut UserMouseInfo).write_volatile(info);

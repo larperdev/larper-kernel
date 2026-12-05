@@ -111,6 +111,9 @@ struct MouseInfo {
     dx: i32,
     dy: i32,
     buttons: u32,
+    press_dx: i32,
+    press_dy: i32,
+    pressed: u32,
 }
 
 struct Screen {
@@ -194,11 +197,56 @@ impl Screen {
     }
 
     fn fill(&self, x: usize, y: usize, width: usize, height: usize, color: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let end_x = (x + width).min(self.width);
         let end_y = (y + height).min(self.height);
+        let pixels = end_x.saturating_sub(x);
+        if pixels == 0 {
+            return;
+        }
+        let bytes = self.bpp / 8;
+        if self.bpp == 24 && color == 0 {
+            for py in y..end_y {
+                let address = self.base + py * self.pitch + x * bytes;
+                unsafe {
+                    core::ptr::write_bytes(address as *mut u8, 0, pixels * bytes);
+                }
+            }
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            return;
+        }
         for py in y..end_y {
-            for px in x..end_x {
-                self.put(px, py, color);
+            let address = self.base + py * self.pitch + x * bytes;
+            unsafe {
+                match self.bpp {
+                    32 => {
+                        let target = address as *mut u32;
+                        for index in 0..pixels {
+                            target.add(index).write_volatile(color);
+                        }
+                    }
+                    24 => {
+                        let target = address as *mut u8;
+                        for index in 0..pixels {
+                            let offset = index * 3;
+                            target.add(offset).write_volatile(color as u8);
+                            target.add(offset + 1).write_volatile((color >> 8) as u8);
+                            target.add(offset + 2).write_volatile((color >> 16) as u8);
+                        }
+                    }
+                    16 => {
+                        let value = ((color >> 19) & 0x1F) << 11
+                            | ((color >> 10) & 0x3F) << 5
+                            | ((color >> 3) & 0x1F);
+                        let target = address as *mut u16;
+                        for index in 0..pixels {
+                            target.add(index).write_volatile(value as u16);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -487,6 +535,9 @@ impl Desktop {
                 dx: 0,
                 dy: 0,
                 buttons: 0,
+                press_dx: 0,
+                press_dy: 0,
+                pressed: 0,
             };
             let status = unsafe {
                 syscall(
@@ -497,7 +548,14 @@ impl Desktop {
                 )
             };
             if status != u64::MAX {
-                self.handle_mouse(mouse.dx, mouse.dy, mouse.buttons as u8);
+                self.handle_mouse(
+                    mouse.dx,
+                    mouse.dy,
+                    mouse.buttons as u8,
+                    mouse.press_dx,
+                    mouse.press_dy,
+                    mouse.pressed != 0,
+                );
             }
 
             unsafe {
@@ -525,7 +583,7 @@ impl Desktop {
                 let length = self.line_length;
                 command[..length].copy_from_slice(&self.line[..length]);
                 self.line_length = 0;
-                self.redraw_terminal();
+                self.clear_input_row();
                 self.execute_line(&command[..length]);
                 if !self.about.visible && !self.menu.visible {
                     self.redraw_terminal();
@@ -535,13 +593,13 @@ impl Desktop {
             0x08 | 0x7F => {
                 if self.line_length > 0 {
                     self.line_length -= 1;
-                    self.redraw_terminal();
+                    self.redraw_input_line();
                 }
             }
             byte if (0x20..0x7F).contains(&byte) && self.line_length + 1 < self.line.len() => {
                 self.line[self.line_length] = byte;
                 self.line_length += 1;
-                self.redraw_terminal();
+                self.redraw_input_line();
             }
             _ => {}
         }
@@ -565,90 +623,46 @@ impl Desktop {
         }
     }
 
-    fn handle_mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
+    fn handle_mouse(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        buttons: u8,
+        press_dx: i32,
+        press_dy: i32,
+        pressed: bool,
+    ) {
         let left = buttons & 0x01 != 0;
+        if pressed || (left && self.last_buttons & 0x01 == 0) {
+            let press_x = if pressed {
+                (self.cursor.x as i32 + press_dx)
+                    .clamp(0, self.screen.width.saturating_sub(1) as i32) as usize
+            } else {
+                self.cursor.x
+            };
+            let press_y = if pressed {
+                (self.cursor.y as i32 + press_dy)
+                    .clamp(0, self.screen.height.saturating_sub(1) as i32) as usize
+            } else {
+                self.cursor.y
+            };
+            let mut hit = self.press_at(press_x, press_y);
+            if !hit && !pressed && (dx != 0 || dy != 0) {
+                let new_x = (self.cursor.x as i32 + dx)
+                    .clamp(0, self.screen.width.saturating_sub(1) as i32)
+                    as usize;
+                let new_y = (self.cursor.y as i32 + dy)
+                    .clamp(0, self.screen.height.saturating_sub(1) as i32)
+                    as usize;
+                hit = self.press_at(new_x, new_y);
+            }
+            let _ = hit;
+        }
+
         if dx != 0 || dy != 0 {
             let nx = self.cursor.x as i32 + dx;
             let ny = self.cursor.y as i32 + dy;
             self.cursor.move_to(&self.screen, nx, ny);
-        }
-
-        if left && self.last_buttons & 0x01 == 0 {
-            let x = self.cursor.x;
-            let y = self.cursor.y;
-            if self.menu.visible {
-                if inside(x, y, self.menu.x, self.menu.y, MENU_WIDTH, MENU_HEIGHT) {
-                    if y >= self.menu.y + 52 && y < self.menu.y + 76 {
-                        self.close_menu();
-                    } else if y >= self.menu.y + 100 && y < self.menu.y + 124 {
-                        self.close_menu();
-                        self.open_about();
-                    } else if y >= self.menu.y + 148 && y < self.menu.y + 172 {
-                        unsafe { syscall(SYS_EXIT, 0, 0, 0) };
-                    }
-                } else {
-                    self.close_menu();
-                }
-            } else if inside(x, y, 4, self.screen.height - 32 + 4, 62, 24) {
-                self.open_menu();
-            } else if self.about.visible
-                && inside(
-                    x,
-                    y,
-                    self.about.x + self.about.width - 24,
-                    self.about.y + 5,
-                    16,
-                    14,
-                )
-            {
-                self.hide_about();
-            } else if self.about.visible
-                && inside(
-                    x,
-                    y,
-                    self.about.x + self.about.width - 18,
-                    self.about.y + self.about.height - 18,
-                    18,
-                    18,
-                )
-            {
-                self.about.resizing = true;
-            } else if self.about.visible
-                && inside(x, y, self.about.x, self.about.y, self.about.width, 24)
-            {
-                self.about.dragging = true;
-                self.about.grab_x = x.saturating_sub(self.about.x);
-                self.about.grab_y = y.saturating_sub(self.about.y);
-            } else if inside(
-                x,
-                y,
-                self.terminal.x + self.terminal.width - 24,
-                self.terminal.y + 5,
-                16,
-                14,
-            ) {
-                unsafe { syscall(SYS_EXIT, 0, 0, 0) };
-            } else if inside(
-                x,
-                y,
-                self.terminal.x,
-                self.terminal.y,
-                self.terminal.width,
-                26,
-            ) {
-                self.terminal.dragging = true;
-                self.terminal.grab_x = x.saturating_sub(self.terminal.x);
-                self.terminal.grab_y = y.saturating_sub(self.terminal.y);
-            } else if inside(
-                x,
-                y,
-                self.terminal.x + self.terminal.width - 18,
-                self.terminal.y + self.terminal.height - 18,
-                18,
-                18,
-            ) {
-                self.terminal.resizing = true;
-            }
         }
 
         if !left {
@@ -680,6 +694,91 @@ impl Desktop {
         }
 
         self.last_buttons = buttons;
+    }
+
+    fn press_at(&mut self, x: usize, y: usize) -> bool {
+        if self.menu.visible {
+            if inside(x, y, self.menu.x, self.menu.y, MENU_WIDTH, MENU_HEIGHT) {
+                if y >= self.menu.y + 52 && y < self.menu.y + 76 {
+                    self.close_menu();
+                } else if y >= self.menu.y + 100 && y < self.menu.y + 124 {
+                    self.close_menu();
+                    self.open_about();
+                } else if y >= self.menu.y + 148 && y < self.menu.y + 172 {
+                    unsafe { syscall(SYS_EXIT, 0, 0, 0) };
+                }
+            } else {
+                self.close_menu();
+            }
+            return true;
+        }
+
+        if inside(x, y, 4, self.screen.height - 32 + 4, 62, 24) {
+            self.open_menu();
+            return true;
+        }
+
+        if self.about.visible
+            && inside(
+                x,
+                y,
+                self.about.x + self.about.width - 24,
+                self.about.y + 5,
+                16,
+                14,
+            )
+        {
+            self.hide_about();
+            return true;
+        }
+        if self.about.visible
+            && inside(
+                x,
+                y,
+                self.about.x + self.about.width - 18,
+                self.about.y + self.about.height - 18,
+                18,
+                18,
+            )
+        {
+            self.about.resizing = true;
+            return true;
+        }
+        if self.about.visible && inside(x, y, self.about.x, self.about.y, self.about.width, 24) {
+            self.about.dragging = true;
+            self.about.grab_x = x.saturating_sub(self.about.x);
+            self.about.grab_y = y.saturating_sub(self.about.y);
+            return true;
+        }
+
+        if inside(
+            x,
+            y,
+            self.terminal.x + self.terminal.width - 24,
+            self.terminal.y + 5,
+            16,
+            14,
+        ) {
+            unsafe { syscall(SYS_EXIT, 0, 0, 0) };
+        }
+        if inside(x, y, self.terminal.x, self.terminal.y, self.terminal.width, 26) {
+            self.terminal.dragging = true;
+            self.terminal.grab_x = x.saturating_sub(self.terminal.x);
+            self.terminal.grab_y = y.saturating_sub(self.terminal.y);
+            return true;
+        }
+        if inside(
+            x,
+            y,
+            self.terminal.x + self.terminal.width - 18,
+            self.terminal.y + self.terminal.height - 18,
+            18,
+            18,
+        ) {
+            self.terminal.resizing = true;
+            return true;
+        }
+        false
     }
 
     fn move_terminal(&mut self, x: usize, y: usize) {
@@ -800,12 +899,36 @@ impl Desktop {
             self.screen.text(x, y + index * FONT_HEIGHT, line, TERM_TEXT);
         }
         let input_y = y + rows.saturating_sub(1) * FONT_HEIGHT;
-        self.screen.text(x, input_y, b"larper> ", TERM_TEXT);
-        self.screen
-            .text(x + 8 * FONT_WIDTH, input_y, &self.line[..self.line_length], TERM_TEXT);
+        self.draw_input_line(x, input_y, columns);
         self.draw_terminal_cursor();
         self.cursor.show(&self.screen);
-        let _ = columns;
+    }
+
+    fn redraw_input_line(&mut self) {
+        self.cursor.hide(&self.screen);
+        let (x, y, width, _) = self.terminal_bounds();
+        let rows = self.terminal.height.saturating_sub(64) / FONT_HEIGHT;
+        let input_y = y + rows.saturating_sub(1) * FONT_HEIGHT;
+        self.screen.fill(x, input_y, width, FONT_HEIGHT, CLIENT);
+        self.draw_input_line(x, input_y, width / FONT_WIDTH);
+        self.draw_terminal_cursor();
+        self.cursor.show(&self.screen);
+    }
+
+    fn clear_input_row(&mut self) {
+        let (x, y, width, _) = self.terminal_bounds();
+        let rows = self.terminal.height.saturating_sub(64) / FONT_HEIGHT;
+        let input_y = y + rows.saturating_sub(1) * FONT_HEIGHT;
+        self.screen.fill(x, input_y, width, FONT_HEIGHT, CLIENT);
+    }
+
+    fn draw_input_line(&self, x: usize, y: usize, columns: usize) {
+        self.screen.text(x, y, b"larper> ", TERM_TEXT);
+        let visible = self
+            .line_length
+            .min(columns.saturating_sub(8));
+        self.screen
+            .text(x + 8 * FONT_WIDTH, y, &self.line[..visible], TERM_TEXT);
     }
 
     fn draw_terminal_cursor(&mut self) {

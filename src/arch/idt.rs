@@ -272,6 +272,9 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         32 => {
             pit::on_interrupt();
             pic::eoi(0);
+            if frame.cs & 3 == 0 {
+                crate::sched::on_timer_tick();
+            }
         }
         33 => {
             keyboard::on_interrupt();

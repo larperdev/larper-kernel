@@ -34,9 +34,15 @@ graphical environment.
   grip; the Start menu is a second floating layer
 - Userspace terminal with `help`, `echo`, `start`, `about`, `clear`, and `exit`
 - Blinking text cursor in both the userspace terminal and kernel shell
+- Incremental terminal typing: keypresses repaint only the input row, and
+  full-screen clears use a fast zero-fill path
 - PS/2 mouse on IRQ12 with a saved-background cursor
 - Direct framebuffer syscall mapping; the desktop writes at native GOP resolution
-- `SYS_YIELD` sleeps until the next interrupt instead of spinning at 100% CPU
+- Preemptive round-robin scheduler for kernel threads with per-task stacks,
+  saved register state, FPU/FXSAVE state, and a dedicated idle task
+- 100 Hz timer preemption plus `sleep`, `yield`, `spawn`, `kill`, and `ps`
+- `SYS_YIELD` cooperatively hands the CPU to kernel threads and halts when the
+  run queue is empty, instead of spinning at 100% CPU
 - 64 GiB bitmap frame allocator; no artificial 4 GiB RAM limit
 - 1 MiB static kernel heap with a coalescing free-list allocator
 - Volatile RAM filesystem used by the kernel shell and ring-3 init
@@ -118,6 +124,11 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `larpfetch` | 50-column badge and system summary |
 | `ls`, `cat`, `write`, `rm`, `df` | volatile ramfs |
 | `history`, `test`, `ring3` | shell/history/self-test/init |
+| `ps` | list kernel tasks, states, runtime ticks, switches, and work |
+| `spawn [name]` | start a preemptible kernel worker thread |
+| `kill <id>` | stop a task created with `spawn` |
+| `yield`, `sleep <ms>` | yield or block the current kernel thread |
+| `sched`, `schedtest` | scheduler statistics and multitasking self-test |
 | `mem`, `heap`, `pci`, `disks`, `hexdump`, `vm`, `cpu` | diagnostics |
 | `mouse` | dump the last raw PS/2 mouse packets |
 | `reboot`, `shutdown`, `halt` | power controls |
@@ -133,6 +144,8 @@ src/
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
+  sched.rs          preemptive kernel-thread scheduler
+  switch.s          saved-register/FPU context switch
   larpfetch.rs      compact badge and system summary
   ramfs.rs          volatile RAM filesystem
   syscall.rs        int 0x80: exit/ticks/write/read-file/fb/key/mouse/yield
@@ -150,8 +163,14 @@ scripts/             build, USB image, run, test
 
 ## Design notes and limits
 
-- The OS is single-CPU.  It has one ring-3 desktop process, not a scheduler or
-  a multi-process window server yet.  The kernel shell is a ring-0 fallback.
+- The OS is single-CPU.  Kernel threads are preemptively scheduled at 100 Hz
+  with round-robin selection, per-task kernel stacks, and FXSAVE state.  A
+  never-yielding worker is still preempted by the timer.
+- The ring-3 desktop is still the only user process and is not preempted while
+  it is running in ring 3.  It calls `SYS_YIELD` every frame, which hands the
+  CPU to ready kernel threads, so background work still runs while the desktop
+  is open.  Per-process address spaces and user-thread preemption are not
+  implemented yet, and there is no multi-process window server.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -159,6 +178,9 @@ scripts/             build, USB image, run, test
   uses the actual pixel dimensions; there is no CPU/GPU vsync, so the UI is
   event-driven and repaints immediately rather than synchronizing to a monitor
   refresh.
+- Desktop text is software-rendered from an 8x16 bitmap font.  Typing and
+  backspace only repaint the input row; Enter and multiline output redraw the
+  terminal log glyph-by-glyph over a fast zero-filled client area.
 - Serial output is automatically disabled if the UART fails its loopback test.
   This avoids per-character timeouts on machines without a COM1 device.
 - The i8042 driver enables scan-code translation, checks OBF before reading,
@@ -172,8 +194,10 @@ scripts/             build, USB image, run, test
 - The Start button and About window are original Larper UI; no Windows logo is
   copied or embedded.
 - The self-test covers CPU tables, allocators, ramfs, paging, RTC, PCI, ATA,
-  framebuffer, keyboard, timer, ring-3 entry, and syscall round trips.  A fatal
-  page fault is checked manually because it halts the machine.
+  framebuffer, keyboard, timer, preemptive kernel threads, ring-3 entry, and
+  syscall round trips.  The scheduler test spawns three workers, blocks the
+  shell for 60 ticks, verifies that all three made progress, and kills them.
+  A fatal page fault is checked manually because it halts the machine.
 
 ## Verification
 
@@ -186,6 +210,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - PS/2 mouse movement and button state
 - 6 GiB guest boot with all RAM available to the frame allocator
 - Framebuffer text at the actual GOP resolution and a userspace terminal
+- Three kernel workers preempted round-robin while the shell stays responsive
+- `sleep 300` blocking the shell for 30 PIT ticks while workers keep running
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

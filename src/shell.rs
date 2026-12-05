@@ -6,6 +6,7 @@ use crate::input;
 use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
 use crate::ramfs;
+use crate::sched;
 use crate::selftest;
 use crate::ui;
 use crate::user;
@@ -37,6 +38,14 @@ const COMMANDS: &[&str] = &[
     "cpu",
     "ticks",
     "test",
+    "desktop",
+    "ps",
+    "spawn",
+    "kill",
+    "yield",
+    "sleep",
+    "sched",
+    "schedtest",
     "ring3",
     "user",
     "history",
@@ -336,6 +345,21 @@ fn execute(command: &str, history: &History) {
         "history" => history.print(),
         "about" => ui::open_about(),
         "mem" => memory_info(),
+        "ps" => list_tasks(),
+        "spawn" => spawn_task(rest),
+        "kill" => kill_task(rest),
+        "yield" => {
+            sched::yield_now();
+        }
+        "sleep" => sleep_task(rest),
+        "sched" => scheduler_stats(),
+        "schedtest" => {
+            if sched::self_test() {
+                println!("scheduler self-test: PASS");
+            } else {
+                println!("scheduler self-test: FAIL");
+            }
+        }
         "mouse" => {
             if rest == "clear" {
                 mouse::clear_trace();
@@ -604,6 +628,61 @@ fn vm_info() {
     }
 }
 
+fn list_tasks() {
+    let mut tasks = [sched::TaskInfo::empty(); sched::MAX_TASKS];
+    let count = sched::snapshot(&mut tasks);
+    println!("ID  NAME       STATE     TICKS SWITCH    WORK");
+    for task in &tasks[..count] {
+        let name = core::str::from_utf8(&task.name[..task.name_len]).unwrap_or("?");
+        println!(
+            "{:>2}  {:<10} {:<8} {:>6} {:>6} {:>7}",
+            task.id, name, task.state, task.runtime_ticks, task.switches, task.work
+        );
+    }
+}
+
+fn spawn_task(name: &str) {
+    let name = if name.is_empty() { "worker" } else { name };
+    match sched::spawn(name.as_bytes(), sched::worker_main) {
+        Some(id) => println!("spawned task {} ({})", id, name),
+        None => println!("no free task slot (max {})", sched::MAX_TASKS),
+    }
+}
+
+fn kill_task(argument: &str) {
+    let Ok(id) = argument.parse::<u64>() else {
+        println!("usage: kill <id>");
+        return;
+    };
+    if sched::kill(id) {
+        println!("killed task {}", id);
+    } else {
+        println!("cannot kill task {} (unknown, idle, or current)", id);
+    }
+}
+
+fn sleep_task(argument: &str) {
+    let Ok(milliseconds) = argument.parse::<u64>() else {
+        println!("usage: sleep <ms>");
+        return;
+    };
+    let start = pit::ticks();
+    sched::sleep_ms(milliseconds);
+    let ticks = pit::ticks().saturating_sub(start);
+    println!("slept {} ms ({} ticks)", milliseconds, ticks);
+}
+
+fn scheduler_stats() {
+    let stats = sched::stats();
+    println!(
+        "scheduler: {} runnable tasks, {} switches, {} preemptions, {} timer ticks",
+        stats.tasks, stats.switches, stats.preemptions, stats.timer_ticks
+    );
+    if !stats.started {
+        println!("scheduler is not started");
+    }
+}
+
 fn help() {
     println!("commands:");
     println!("  help              show this help");
@@ -631,6 +710,13 @@ fn help() {
     println!("  test              run kernel self-tests");
     println!("  ring3             run the embedded ring-3 init program");
     println!("  desktop           launch the ring-3 graphical desktop");
+    println!("  ps                list scheduler tasks");
+    println!("  spawn [name]      start a preemptible kernel worker thread");
+    println!("  kill <id>         stop a task created with spawn");
+    println!("  yield             yield the current kernel thread");
+    println!("  sleep <ms>        block the current kernel thread");
+    println!("  sched             scheduler statistics");
+    println!("  schedtest         run the multitasking self-test");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

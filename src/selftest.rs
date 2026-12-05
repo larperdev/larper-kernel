@@ -8,6 +8,7 @@ use crate::drivers::{ata, pci};
 use crate::memory::{frames, heap, paging};
 use crate::println;
 use crate::ramfs;
+use crate::sched;
 use crate::user;
 
 pub fn run(automatic: bool) -> bool {
@@ -39,6 +40,12 @@ pub fn run(automatic: bool) -> bool {
             advanced && pit::ticks() > before,
         );
     }
+
+    test(
+        &mut failures,
+        "preemptive kernel threads",
+        sched::self_test(),
+    );
 
     test(&mut failures, "heap starts consistent", heap::check());
     test(&mut failures, "heap alignment and contents", heap_test());

@@ -10,6 +10,10 @@ static PACKET_INDEX: AtomicUsize = AtomicUsize::new(0);
 static DELTA_X: AtomicI32 = AtomicI32::new(0);
 static DELTA_Y: AtomicI32 = AtomicI32::new(0);
 static BUTTONS: AtomicU8 = AtomicU8::new(0);
+static LAST_BUTTONS: AtomicU8 = AtomicU8::new(0);
+static PRESS_X: AtomicI32 = AtomicI32::new(0);
+static PRESS_Y: AtomicI32 = AtomicI32::new(0);
+static PRESS_PENDING: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 const TRACE_SIZE: usize = 64;
 static TRACE: SyncUnsafeCell<[[u8; 3]; TRACE_SIZE]> = SyncUnsafeCell::new([[0; 3]; TRACE_SIZE]);
@@ -139,9 +143,27 @@ pub fn on_interrupt() {
     }
     let dx = packet[1] as i8 as i32;
     let dy = -(packet[2] as i8 as i32);
-    DELTA_X.fetch_add(dx, Ordering::Relaxed);
-    DELTA_Y.fetch_add(dy, Ordering::Relaxed);
-    BUTTONS.store(packet[0] & 0x07, Ordering::Relaxed);
+    let total_x = DELTA_X.fetch_add(dx, Ordering::Relaxed) + dx;
+    let total_y = DELTA_Y.fetch_add(dy, Ordering::Relaxed) + dy;
+    let new_buttons = packet[0] & 0x07;
+    let old_buttons = LAST_BUTTONS.swap(new_buttons, Ordering::Relaxed);
+    if old_buttons & 0x01 == 0 && new_buttons & 0x01 != 0 {
+        PRESS_X.store(total_x, Ordering::Relaxed);
+        PRESS_Y.store(total_y, Ordering::Relaxed);
+        PRESS_PENDING.store(true, Ordering::Release);
+    }
+    BUTTONS.store(new_buttons, Ordering::Relaxed);
+}
+
+/// Motion accumulated since the last `take_delta` at the moment the left
+/// button went down, plus whether a press is pending.
+pub fn take_press() -> (i32, i32, bool) {
+    let pending = PRESS_PENDING.swap(false, Ordering::AcqRel);
+    (
+        PRESS_X.swap(0, Ordering::Relaxed),
+        PRESS_Y.swap(0, Ordering::Relaxed),
+        pending,
+    )
 }
 
 pub fn dump_trace() {

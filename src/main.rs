@@ -16,6 +16,7 @@ mod larpfetch;
 mod memory;
 mod multiboot;
 mod ramfs;
+mod sched;
 mod selftest;
 mod shell;
 mod sync;
@@ -66,6 +67,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     memory::frames::init(&boot_info);
     memory::heap::init();
     ramfs::init();
+    sched::init();
     ui::init();
 
     println!("larper kernel {}", env!("CARGO_PKG_VERSION"));
@@ -111,6 +113,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         selftest::run(true);
     }
 
+    sched::start();
     println!("boot: launching userspace desktop");
     if !desktop::run() {
         println!("boot: desktop failed; falling back to kernel shell");

@@ -272,8 +272,9 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         32 => {
             pit::on_interrupt();
             pic::eoi(0);
-            if frame.cs & 3 == 0 {
-                crate::sched::on_timer_tick();
+            let from_user = frame.cs & 3 == 3;
+            if !from_user || crate::sched::current_is_user() {
+                crate::sched::on_timer_tick(from_user);
             }
         }
         33 => {

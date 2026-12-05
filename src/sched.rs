@@ -5,13 +5,13 @@
 //! that never yields is still preempted.  The current task can also block
 //! itself with `sleep_ticks`, yield explicitly, or exit.
 //!
-//! The ring-3 desktop is still outside this scheduler: interrupts taken from
-//! ring 3 are not preempted yet.  Userland `SYS_YIELD` does call into the
-//! scheduler, so kernel threads still get CPU time while the desktop is up.
+//! The ring-3 desktop is a scheduler task too.  A timer interrupt taken from
+//! user mode runs on that task's own kernel stack (TSS.rsp0), so it can switch
+//! to kernel threads and later resume the user context with iretq.
 
 use core::ptr;
 
-use crate::arch::{interrupts, pit};
+use crate::arch::{gdt, interrupts, pit};
 use crate::sync::SyncUnsafeCell;
 
 core::arch::global_asm!(include_str!("switch.s"), options(att_syntax));
@@ -78,9 +78,12 @@ struct Task {
     name: [u8; NAME_SIZE],
     name_len: usize,
     entry: Option<TaskEntry>,
+    user_entry: u64,
+    user_stack: u64,
     state: State,
     present: bool,
     is_idle: bool,
+    user: bool,
 }
 
 impl Task {
@@ -96,9 +99,12 @@ impl Task {
             name: [0; NAME_SIZE],
             name_len: 0,
             entry: None,
+            user_entry: 0,
+            user_stack: 0,
             state: State::Unused,
             present: false,
             is_idle: false,
+            user: false,
         }
     }
 
@@ -119,6 +125,7 @@ pub struct TaskInfo {
     pub runtime_ticks: u64,
     pub switches: u64,
     pub work: u64,
+    pub user: bool,
 }
 
 impl TaskInfo {
@@ -131,6 +138,7 @@ impl TaskInfo {
             runtime_ticks: 0,
             switches: 0,
             work: 0,
+            user: false,
         }
     }
 }
@@ -141,6 +149,8 @@ pub struct Stats {
     pub switches: u64,
     pub preemptions: u64,
     pub timer_ticks: u64,
+    pub user_preemptions: u64,
+    pub user_active: bool,
     pub started: bool,
 }
 
@@ -151,6 +161,11 @@ struct Scheduler {
     switches: u64,
     preemptions: u64,
     timer_ticks: u64,
+    user_preemptions: u64,
+    user_active: bool,
+    user_exited: bool,
+    user_status: u64,
+    user_waiter: usize,
     initialized: bool,
     started: bool,
 }
@@ -164,6 +179,11 @@ impl Scheduler {
             switches: 0,
             preemptions: 0,
             timer_ticks: 0,
+            user_preemptions: 0,
+            user_active: false,
+            user_exited: false,
+            user_status: 0,
+            user_waiter: usize::MAX,
             initialized: false,
             started: false,
         }
@@ -178,6 +198,25 @@ extern "C" {
 
 fn scheduler() -> *mut Scheduler {
     SCHEDULER.get()
+}
+
+fn stack_top(index: usize) -> u64 {
+    let arena = STACKS.get();
+    unsafe {
+        let base = ptr::addr_of_mut!((*arena).bytes) as *mut u8;
+        base.add((index + 1) * STACK_SIZE) as u64 & !15
+    }
+}
+
+fn set_task_rsp0(index: usize) {
+    let sched = scheduler();
+    unsafe {
+        if (*sched).tasks[index].user {
+            gdt::set_rsp0(stack_top(index));
+        } else {
+            gdt::set_rsp0(gdt::privilege_stack_top());
+        }
+    }
 }
 
 fn prepare_fx(fx: &mut FxArea) {
@@ -201,6 +240,9 @@ pub fn init() {
             prepare_fx(&mut task.fx);
             (*sched).current = 0;
             (*sched).next_id = IDLE_ID;
+            (*sched).user_active = false;
+            (*sched).user_exited = false;
+            (*sched).user_waiter = usize::MAX;
             (*sched).initialized = true;
         }
     }
@@ -252,7 +294,7 @@ fn exit_current() -> ! {
         if (*sched).started {
             let current = (*sched).current;
             (*sched).tasks[current].state = State::Dead;
-            schedule_locked(false);
+            schedule_locked(false, false);
         }
     }
     loop {
@@ -277,7 +319,7 @@ unsafe fn spawn_locked(
     name: &[u8],
     entry: TaskEntry,
     is_idle: bool,
-) -> Option<u64> {
+) -> Option<usize> {
     if !(*sched).initialized {
         return None;
     }
@@ -300,24 +342,127 @@ unsafe fn spawn_locked(
     task.id = id;
     task.state = State::Ready;
     task.entry = Some(entry);
+    task.user_entry = 0;
+    task.user_stack = 0;
     task.saved_rsp = prepare_stack(index);
     task.wake_tick = 0;
     task.runtime_ticks = 0;
     task.switches = 0;
     task.work = 0;
     task.is_idle = is_idle;
+    task.user = false;
     task.set_name(name);
     prepare_fx(&mut task.fx);
-    Some(id)
+    Some(index)
 }
 
 pub fn spawn(name: &[u8], entry: TaskEntry) -> Option<u64> {
     let enabled = interrupts::disable();
-    let id = unsafe { spawn_locked(scheduler(), name, entry, false) };
+    let index = unsafe { spawn_locked(scheduler(), name, entry, false) };
+    let id = index.map(|index| unsafe { (*scheduler()).tasks[index].id });
     if enabled {
         interrupts::enable();
     }
     id
+}
+
+fn user_task_entry() {
+    interrupts::enable();
+    let (entry, stack) = unsafe {
+        let sched = scheduler();
+        let task = &(*sched).tasks[(*sched).current];
+        (task.user_entry, task.user_stack)
+    };
+    crate::user::start(entry, stack)
+}
+
+/// Start a ring-3 task in the shared user address space.  Only one user task
+/// can be active at a time; the caller waits with `wait_for_user_exit`.
+pub fn spawn_user(name: &[u8], entry: u64, stack: u64) -> Option<u64> {
+    let enabled = interrupts::disable();
+    let id = unsafe {
+        let sched = scheduler();
+        if !(*sched).started || (*sched).user_active {
+            None
+        } else if let Some(index) = spawn_locked(sched, name, user_task_entry, false) {
+            let task = &mut (*sched).tasks[index];
+            task.user = true;
+            task.user_entry = entry;
+            task.user_stack = stack;
+            (*sched).user_active = true;
+            (*sched).user_exited = false;
+            (*sched).user_status = 0;
+            (*sched).user_waiter = usize::MAX;
+            Some(task.id)
+        } else {
+            None
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    id
+}
+
+pub fn current_is_user() -> bool {
+    let enabled = interrupts::disable();
+    let user = unsafe {
+        let sched = scheduler();
+        (*sched).tasks[(*sched).current].user
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    user
+}
+
+/// Block the caller until the active user task exits, then return its status.
+pub fn wait_for_user_exit() -> u64 {
+    let enabled = interrupts::disable();
+    let status = unsafe {
+        let sched = scheduler();
+        if (*sched).user_exited {
+            (*sched).user_exited = false;
+            (*sched).user_status
+        } else {
+            let current = (*sched).current;
+            (*sched).user_waiter = current;
+            (*sched).tasks[current].state = State::Blocked;
+            (*sched).tasks[current].wake_tick = u64::MAX;
+            schedule_locked(false, false);
+            (*sched).user_exited = false;
+            (*sched).user_status
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    status
+}
+
+/// Terminate the current ring-3 task and hand control back to its waiter.
+pub fn exit_current_user(status: u64) -> ! {
+    interrupts::disable();
+    unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        (*sched).tasks[current].state = State::Dead;
+        (*sched).user_active = false;
+        (*sched).user_exited = true;
+        (*sched).user_status = status;
+        let waiter = (*sched).user_waiter;
+        if waiter != usize::MAX {
+            if (*sched).tasks[waiter].present && (*sched).tasks[waiter].state == State::Blocked {
+                (*sched).tasks[waiter].state = State::Ready;
+                (*sched).tasks[waiter].wake_tick = 0;
+            }
+            (*sched).user_waiter = usize::MAX;
+        }
+        schedule_locked(false, false);
+    }
+    loop {
+        interrupts::halt();
+    }
 }
 
 /// A demo kernel thread: increments its work counter forever.  The timer
@@ -353,7 +498,7 @@ pub fn add_work(amount: u64) {
 
 /// Called by IRQ0 after the PIT and PIC have been acknowledged.  Interrupts are
 /// already disabled by the interrupt gate.
-pub fn on_timer_tick() {
+pub fn on_timer_tick(from_user: bool) {
     unsafe {
         let sched = scheduler();
         if !(*sched).started {
@@ -371,11 +516,11 @@ pub fn on_timer_tick() {
                 task.wake_tick = 0;
             }
         }
-        schedule_locked(true);
+        schedule_locked(true, from_user);
     }
 }
 
-unsafe fn schedule_locked(preempting: bool) -> bool {
+unsafe fn schedule_locked(preempting: bool, from_user: bool) -> bool {
     let sched = scheduler();
     if !(*sched).started {
         return false;
@@ -419,6 +564,10 @@ unsafe fn schedule_locked(preempting: bool) -> bool {
     if preempting {
         (*sched).preemptions = (*sched).preemptions.wrapping_add(1);
     }
+    if from_user {
+        (*sched).user_preemptions = (*sched).user_preemptions.wrapping_add(1);
+    }
+    set_task_rsp0(next);
 
     let old_rsp = ptr::addr_of_mut!((*sched).tasks[current].saved_rsp);
     let new_rsp = (*sched).tasks[next].saved_rsp;
@@ -435,7 +584,7 @@ pub fn yield_now() -> bool {
     let switched = unsafe {
         let sched = scheduler();
         if (*sched).started {
-            schedule_locked(false)
+            schedule_locked(false, false)
         } else {
             false
         }
@@ -455,7 +604,7 @@ pub fn sleep_ticks(ticks: u64) {
             let current = (*sched).current;
             (*sched).tasks[current].state = State::Blocked;
             (*sched).tasks[current].wake_tick = pit::ticks().saturating_add(ticks.max(1));
-            schedule_locked(false);
+            schedule_locked(false, false);
         }
     }
     if enabled {
@@ -517,6 +666,7 @@ pub fn snapshot(out: &mut [TaskInfo]) -> usize {
                 runtime_ticks: task.runtime_ticks,
                 switches: task.switches,
                 work: task.work,
+                user: task.user,
             };
             count += 1;
         }
@@ -542,6 +692,8 @@ pub fn stats() -> Stats {
             switches: (*sched).switches,
             preemptions: (*sched).preemptions,
             timer_ticks: (*sched).timer_ticks,
+            user_preemptions: (*sched).user_preemptions,
+            user_active: (*sched).user_active,
             started: (*sched).started,
         }
     };

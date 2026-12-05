@@ -42,7 +42,13 @@ pub fn dispatch(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
     frame.rax = match frame.rax {
         SYS_WRITE => sys_write(frame.rdi, frame.rsi as usize),
-        SYS_EXIT => user::exit_to_kernel(),
+        SYS_EXIT => {
+            if crate::sched::current_is_user() {
+                crate::sched::exit_current_user(frame.rdi)
+            } else {
+                user::exit_to_kernel()
+            }
+        }
         SYS_TICKS => pit::ticks(),
         SYS_READ_FILE => {
             sys_read_file(frame.rdi, frame.rsi as usize, frame.rdx, frame.rcx as usize)

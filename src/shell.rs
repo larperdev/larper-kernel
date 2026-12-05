@@ -631,12 +631,13 @@ fn vm_info() {
 fn list_tasks() {
     let mut tasks = [sched::TaskInfo::empty(); sched::MAX_TASKS];
     let count = sched::snapshot(&mut tasks);
-    println!("ID  NAME       STATE     TICKS SWITCH    WORK");
+    println!("ID  NAME       KIND   STATE     TICKS SWITCH    WORK");
     for task in &tasks[..count] {
         let name = core::str::from_utf8(&task.name[..task.name_len]).unwrap_or("?");
+        let kind = if task.user { "user" } else { "kernel" };
         println!(
-            "{:>2}  {:<10} {:<8} {:>6} {:>6} {:>7}",
-            task.id, name, task.state, task.runtime_ticks, task.switches, task.work
+            "{:>2}  {:<10} {:<6} {:<8} {:>6} {:>6} {:>7}",
+            task.id, name, kind, task.state, task.runtime_ticks, task.switches, task.work
         );
     }
 }
@@ -675,9 +676,12 @@ fn sleep_task(argument: &str) {
 fn scheduler_stats() {
     let stats = sched::stats();
     println!(
-        "scheduler: {} runnable tasks, {} switches, {} preemptions, {} timer ticks",
-        stats.tasks, stats.switches, stats.preemptions, stats.timer_ticks
+        "scheduler: {} tasks, {} switches, {} preemptions ({} ring 3), {} ticks",
+        stats.tasks, stats.switches, stats.preemptions, stats.user_preemptions, stats.timer_ticks
     );
+    if stats.user_active {
+        println!("scheduler: one user task is active");
+    }
     if !stats.started {
         println!("scheduler is not started");
     }

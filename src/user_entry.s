@@ -48,3 +48,20 @@ user_mode_resume:
     popq %rbx
     sti
     ret
+
+/* Enter ring 3 without a saved kernel continuation.  The scheduler has already
+   pointed TSS.rsp0 at this task's kernel stack.  rdi = entry, rsi = user stack,
+   rdx = user CS, rcx = user DS.  This never returns. */
+.global user_mode_start
+.type user_mode_start, @function
+user_mode_start:
+    movw %cx, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    pushq %rcx              /* SS */
+    pushq %rsi              /* RSP */
+    pushq $0x202            /* RFLAGS: IF set, IOPL 0 */
+    pushq %rdx              /* CS */
+    pushq %rdi              /* RIP */
+    iretq
+.size user_mode_start, . - user_mode_start

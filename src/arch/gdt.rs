@@ -1,6 +1,7 @@
 use core::arch::asm;
 use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sync::SyncUnsafeCell;
 
@@ -52,6 +53,7 @@ pub const TSS_SELECTOR: u16 = 0x28;
 
 static TSS: SyncUnsafeCell<TaskStateSegment> = SyncUnsafeCell::new(TaskStateSegment::new());
 static GDT: SyncUnsafeCell<[u64; GDT_LEN]> = SyncUnsafeCell::new([0; GDT_LEN]);
+static PRIVILEGE_TOP: AtomicU64 = AtomicU64::new(0);
 
 #[repr(align(16))]
 struct Stack {
@@ -78,6 +80,19 @@ fn make_tss_descriptor(base: u64, limit: u16) -> (u64, u64) {
     (low, high)
 }
 
+/// Point the TSS at the kernel stack used for the next ring-3 entry.
+/// Callers must ensure interrupts are disabled.
+pub fn set_rsp0(value: u64) {
+    unsafe {
+        (*TSS.get()).rsp0 = value;
+    }
+}
+
+/// The static kernel stack used before a user task owns its own TSS stack.
+pub fn privilege_stack_top() -> u64 {
+    PRIVILEGE_TOP.load(Ordering::Acquire)
+}
+
 pub fn init() {
     unsafe {
         asm!("cli", options(nomem, nostack, preserves_flags));
@@ -93,6 +108,7 @@ pub fn init() {
             .add(16384) as u64;
 
         (*tss).rsp0 = privilege_top;
+        PRIVILEGE_TOP.store(privilege_top, Ordering::Release);
         (*tss).ist[0] = double_fault_top; // IST1
         (*tss).iomap_base = size_of::<TaskStateSegment>() as u16;
 

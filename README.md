@@ -38,8 +38,10 @@ graphical environment.
   full-screen clears use a fast zero-fill path
 - PS/2 mouse on IRQ12 with a saved-background cursor
 - Direct framebuffer syscall mapping; the desktop writes at native GOP resolution
-- Preemptive round-robin scheduler for kernel threads with per-task stacks,
-  saved register state, FPU/FXSAVE state, and a dedicated idle task
+- Preemptive round-robin scheduler for kernel threads and the ring-3 desktop,
+  with per-task stacks, saved register state, FPU/FXSAVE state, and an idle task
+- Per-task TSS.rsp0 kernel stacks, so timer interrupts taken in ring 3 can
+  preempt the desktop and resume its user context with iretq
 - 100 Hz timer preemption plus `sleep`, `yield`, `spawn`, `kill`, and `ps`
 - `SYS_YIELD` cooperatively hands the CPU to kernel threads and halts when the
   run queue is empty, instead of spinning at 100% CPU
@@ -124,7 +126,7 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `larpfetch` | 50-column badge and system summary |
 | `ls`, `cat`, `write`, `rm`, `df` | volatile ramfs |
 | `history`, `test`, `ring3` | shell/history/self-test/init |
-| `ps` | list kernel tasks, states, runtime ticks, switches, and work |
+| `ps` | list tasks, kind, state, runtime ticks, switches, and work |
 | `spawn [name]` | start a preemptible kernel worker thread |
 | `kill <id>` | stop a task created with `spawn` |
 | `yield`, `sleep <ms>` | yield or block the current kernel thread |
@@ -144,7 +146,7 @@ src/
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
-  sched.rs          preemptive kernel-thread scheduler
+  sched.rs          preemptive kernel-thread and user-task scheduler
   switch.s          saved-register/FPU context switch
   larpfetch.rs      compact badge and system summary
   ramfs.rs          volatile RAM filesystem
@@ -166,11 +168,13 @@ scripts/             build, USB image, run, test
 - The OS is single-CPU.  Kernel threads are preemptively scheduled at 100 Hz
   with round-robin selection, per-task kernel stacks, and FXSAVE state.  A
   never-yielding worker is still preempted by the timer.
-- The ring-3 desktop is still the only user process and is not preempted while
-  it is running in ring 3.  It calls `SYS_YIELD` every frame, which hands the
-  CPU to ready kernel threads, so background work still runs while the desktop
-  is open.  Per-process address spaces and user-thread preemption are not
-  implemented yet, and there is no multi-process window server.
+- The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
+  is switched with the task, so a 100 Hz timer interrupt in ring 3 can
+  preempt the desktop, run a kernel thread, and resume the desktop's user
+  context with iretq.  Its `SYS_YIELD` also hands the CPU to ready threads.
+- Only one ring-3 user task runs at a time and it shares the kernel's single
+  address-space layout.  Per-process CR3, multiple concurrent user processes,
+  and a multi-process window server are not implemented yet.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -197,7 +201,9 @@ scripts/             build, USB image, run, test
   framebuffer, keyboard, timer, preemptive kernel threads, ring-3 entry, and
   syscall round trips.  The scheduler test spawns three workers, blocks the
   shell for 60 ticks, verifies that all three made progress, and kills them.
-  A fatal page fault is checked manually because it halts the machine.
+  User-task preemption is exercised by the desktop itself; `sched` reports how
+  many timer switches came from ring 3.  A fatal page fault is checked manually
+  because it halts the machine.
 
 ## Verification
 
@@ -211,6 +217,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - 6 GiB guest boot with all RAM available to the frame allocator
 - Framebuffer text at the actual GOP resolution and a userspace terminal
 - Three kernel workers preempted round-robin while the shell stays responsive
+- The ring-3 desktop timer-preempted alongside a background worker
+- Desktop relaunch after a sync `ring3` run, with the same worker still active
 - `sleep 300` blocking the shell for 30 PIT ticks while workers keep running
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 

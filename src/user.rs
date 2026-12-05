@@ -14,6 +14,7 @@ extern "C" {
     static user_program_start: u8;
     static user_program_end: u8;
     fn user_mode_entry(entry: u64, stack: u64, cs: u64, ds: u64);
+    fn user_mode_start(entry: u64, stack: u64, cs: u64, ds: u64) -> !;
     fn user_mode_resume();
 }
 
@@ -87,9 +88,11 @@ pub fn exit_to_kernel() -> ! {
     }
 }
 
-pub fn launch(entry: u64, stack: u64) {
+/// Start a scheduled user task and never return to the kernel trampoline.
+/// TSS.rsp0 must already point at this task's kernel stack.
+pub fn start(entry: u64, stack: u64) -> ! {
     unsafe {
-        user_mode_entry(
+        user_mode_start(
             entry,
             stack,
             gdt::USER_CODE_SELECTOR as u64,

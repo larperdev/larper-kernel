@@ -165,8 +165,13 @@ pub fn run() -> bool {
         return false;
     };
     println!("desktop: entering ring 3");
-    user::launch(loaded.entry, loaded.stack_top);
-    println!("desktop: returned to ring 0");
+    if crate::sched::spawn_user(b"desktop", loaded.entry, loaded.stack_top).is_none() {
+        println!("desktop: no free scheduler slot for the user task");
+        cleanup(&loaded);
+        return false;
+    }
+    let status = crate::sched::wait_for_user_exit();
+    println!("desktop: returned to ring 0 (status {})", status);
     cleanup(&loaded);
     true
 }

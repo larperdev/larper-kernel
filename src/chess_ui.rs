@@ -568,6 +568,7 @@ fn evaluate_side(position: &Position) -> i32 {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct ChessGame {
     position: Position,
     level: u8,
@@ -813,6 +814,185 @@ impl ChessGame {
             return true;
         }
         false
+    }
+
+    /// Restore a position from FEN.  The board, side, castling, en-passant,
+    /// and move counters are validated; the old position is kept on failure.
+    pub fn apply_fen(&mut self, text: &[u8]) -> bool {
+        let mut board = [EMPTY; 64];
+        let mut rank = 0usize;
+        let mut file = 0usize;
+        let mut index = 0usize;
+
+        while index < text.len() && text[index] != b' ' {
+            let byte = text[index];
+            if byte == b'/' {
+                if file != 8 || rank >= 7 {
+                    return false;
+                }
+                rank += 1;
+                file = 0;
+            } else if (b'1'..=b'8').contains(&byte) {
+                file += (byte - b'0') as usize;
+                if file > 8 {
+                    return false;
+                }
+            } else {
+                let piece = match byte {
+                    b'P' => WHITE | PAWN,
+                    b'N' => WHITE | KNIGHT,
+                    b'B' => WHITE | BISHOP,
+                    b'R' => WHITE | ROOK,
+                    b'Q' => WHITE | QUEEN,
+                    b'K' => WHITE | KING,
+                    b'p' => PAWN,
+                    b'n' => KNIGHT,
+                    b'b' => BISHOP,
+                    b'r' => ROOK,
+                    b'q' => QUEEN,
+                    b'k' => KING,
+                    _ => return false,
+                };
+                if file >= 8 || rank >= 8 {
+                    return false;
+                }
+                board[rank * 8 + file] = piece;
+                file += 1;
+            }
+            index += 1;
+        }
+        if rank != 7 || file != 8 || index >= text.len() {
+            return false;
+        }
+        index += 1;
+
+        let side = if text.get(index) == Some(&b'w') {
+            WHITE
+        } else if text.get(index) == Some(&b'b') {
+            BLACK
+        } else {
+            return false;
+        };
+        index += 1;
+        if text.get(index) != Some(&b' ') {
+            return false;
+        }
+        index += 1;
+
+        let mut castling = 0u8;
+        let castling_start = index;
+        while index < text.len() && text[index] != b' ' {
+            match text[index] {
+                b'K' => castling |= 1,
+                b'Q' => castling |= 2,
+                b'k' => castling |= 4,
+                b'q' => castling |= 8,
+                b'-' => {}
+                _ => return false,
+            }
+            index += 1;
+        }
+        if index == castling_start || index >= text.len() {
+            return false;
+        }
+        index += 1;
+
+        let mut ep = -1i8;
+        if text.get(index) == Some(&b'-') {
+            index += 1;
+        } else {
+            let Some(&file_byte) = text.get(index) else {
+                return false;
+            };
+            let Some(&rank_byte) = text.get(index + 1) else {
+                return false;
+            };
+            if !(b'a'..=b'h').contains(&file_byte) || !(b'1'..=b'8').contains(&rank_byte) {
+                return false;
+            }
+            ep = ((b'8' - rank_byte) * 8 + (file_byte - b'a')) as i8;
+            index += 2;
+        }
+
+        let mut halfmove = 0u16;
+        if text.get(index) == Some(&b' ') {
+            index += 1;
+            let mut digits = false;
+            while index < text.len() && text[index].is_ascii_digit() {
+                halfmove = halfmove.saturating_mul(10).saturating_add((text[index] - b'0') as u16);
+                digits = true;
+                index += 1;
+            }
+            if !digits {
+                return false;
+            }
+        }
+        let mut fullmove = 1u16;
+        if text.get(index) == Some(&b' ') {
+            index += 1;
+            let mut digits = false;
+            while index < text.len() && text[index].is_ascii_digit() {
+                fullmove = fullmove.saturating_mul(10).saturating_add((text[index] - b'0') as u16);
+                digits = true;
+                index += 1;
+            }
+            if !digits {
+                return false;
+            }
+        }
+        if index != text.len() {
+            return false;
+        }
+
+        let mut white_kings = 0;
+        let mut black_kings = 0;
+        for &piece in &board {
+            if Position::kind(piece) == KING {
+                if Position::color(piece) == WHITE {
+                    white_kings += 1;
+                } else {
+                    black_kings += 1;
+                }
+            }
+        }
+        if white_kings != 1 || black_kings != 1 {
+            return false;
+        }
+        if board[60] != WHITE | KING {
+            castling &= !3;
+        }
+        if board[4] != KING {
+            castling &= !12;
+        }
+        if board[63] != WHITE | ROOK {
+            castling &= !1;
+        }
+        if board[56] != WHITE | ROOK {
+            castling &= !2;
+        }
+        if board[7] != ROOK {
+            castling &= !4;
+        }
+        if board[0] != ROOK {
+            castling &= !8;
+        }
+
+        self.position = Position {
+            board,
+            side,
+            castling,
+            ep,
+            halfmove,
+            fullmove,
+        };
+        self.selected = -1;
+        self.target_count = 0;
+        self.last_from = -1;
+        self.last_to = -1;
+        self.game_over = false;
+        self.note_len = 0;
+        self.update_status();
+        true
     }
 
     fn parse_square(file: u8, rank: u8) -> Option<u8> {

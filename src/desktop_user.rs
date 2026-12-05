@@ -25,6 +25,7 @@ const SYS_SERVICE_LOOKUP: u64 = 20;
 const SYS_FAT_READ: u64 = 29;
 const SYS_FAT_WRITE: u64 = 30;
 const SETTINGS_PATH: &[u8] = b"/larper.cfg";
+const GAME_PATH: &[u8] = b"/larper.gam";
 
 const DESKTOP: u32 = 0x008080;
 const WINDOW: u32 = 0xC0C0C0;
@@ -676,6 +677,7 @@ impl Desktop {
 
     fn run(&mut self) -> ! {
         self.load_settings();
+        self.load_game();
         self.draw_desktop();
         self.log
             .push(b"larper desktop booted in ring 3.");
@@ -819,9 +821,11 @@ impl Desktop {
             self.log.push(b"help  echo  start  chess  btop  about  clear  exit");
             self.log.push(b"engine  sfgo  sfmove e2e4  (Stockfish)");
             self.log.push(b"level [1-8]  save/load the chess level");
+            self.log.push(b"save  write the current game to USB storage");
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
+            self.save_game();
             unsafe { syscall(SYS_EXIT, 0, 0, 0) };
         } else if line == b"about" {
             self.open_about();
@@ -831,6 +835,12 @@ impl Desktop {
             self.open_btop();
         } else if line == b"start" {
             self.open_menu();
+        } else if line == b"save" {
+            if self.save_game() {
+                self.log.push(b"game: saved");
+            } else {
+                self.log.push(b"game: save failed");
+            }
         } else if line == b"level" {
             let mut text = [0u8; 16];
             let mut length = 0;
@@ -1228,6 +1238,7 @@ impl Desktop {
             self.engine.thinking = false;
             self.engine.probe = false;
             self.engine.pending = 0;
+            self.save_game();
             self.redraw_chess();
             return;
         }
@@ -1251,6 +1262,54 @@ impl Desktop {
                 self.redraw_chess();
             }
         }
+    }
+
+    fn save_game(&mut self) -> bool {
+        if !self.chess.game.is_over() && self.chess.game.side() != chess_ui::WHITE {
+            return false;
+        }
+        let mut fen = [0u8; 96];
+        let length = self.chess.game.fen(&mut fen);
+        let result = unsafe {
+            syscall4(
+                SYS_FAT_WRITE,
+                GAME_PATH.as_ptr() as u64,
+                GAME_PATH.len() as u64,
+                fen.as_ptr() as u64,
+                length as u64,
+            )
+        };
+        if result == u64::MAX {
+            self.log.push(b"game: save failed");
+            false
+        } else {
+            true
+        }
+    }
+
+    fn load_game(&mut self) {
+        let mut buffer = [0u8; 128];
+        let length = unsafe {
+            syscall4(
+                SYS_FAT_READ,
+                GAME_PATH.as_ptr() as u64,
+                GAME_PATH.len() as u64,
+                buffer.as_mut_ptr() as u64,
+                buffer.len() as u64,
+            )
+        };
+        if length == u64::MAX || length == 0 {
+            return;
+        }
+        let backup = self.chess.game;
+        if !self.chess.game.apply_fen(&buffer[..length as usize])
+            || (!self.chess.game.is_over() && self.chess.game.side() != chess_ui::WHITE)
+        {
+            self.chess.game = backup;
+            self.log.push(b"game: ignored saved position");
+            return;
+        }
+        self.log.push(b"game: resumed saved position");
     }
 
     fn load_settings(&mut self) {
@@ -1438,6 +1497,7 @@ impl Desktop {
         }
         self.chess.game.clear_note();
         self.chess.game.engine_play();
+        self.save_game();
     }
 
     fn terminal_move(&mut self, text: &[u8]) {
@@ -1573,8 +1633,10 @@ impl Desktop {
                 self.chess.game.side() == chess_ui::BLACK && self.chess.game.apply_uci(move_text);
             if applied {
                 self.log_engine_move(move_text, nodes);
+                self.save_game();
             } else if self.chess.game.side() == chess_ui::BLACK && !self.chess.game.is_over() {
                 self.chess.game.engine_play();
+                self.save_game();
             }
             if self.chess.visible {
                 self.redraw_chess();

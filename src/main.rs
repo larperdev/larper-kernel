@@ -8,6 +8,7 @@ use core::arch::global_asm;
 global_asm!(include_str!("boot.s"), options(att_syntax));
 
 mod acpi;
+mod ap_sched;
 mod arch;
 mod console;
 mod desktop;

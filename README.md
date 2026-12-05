@@ -82,6 +82,8 @@ graphical environment.
   with `fsck.fat` on both 512-byte and 4 KiB clusters
 - ACPI RSDP/RSDT/XSDT/MADT discovery, xAPIC setup, and an INIT-SIPI-SIPI
   trampoline that brings application processors online from a 16-bit entry
+- Per-CPU GDT/TSS stacks, shared IDT, calibrated LAPIC timers, and a pinned
+  preemptive kernel-thread scheduler on every application processor
 - Automated in-kernel self-test via `make test`
 
 ## Requirements
@@ -265,9 +267,12 @@ scripts/             build, USB image, run, test
 - The scheduler is still BSP-only.  Kernel threads are preemptively scheduled
   at 100 Hz with round-robin selection, per-task kernel stacks, and FXSAVE
   state.  A never-yielding worker is still preempted by the timer.
-- SMP bring-up is complete for AP execution: ACPI/MADT, xAPIC, the low-memory
-  trampoline, and AP heartbeats.  Per-CPU run queues, LAPIC timers, IPIs,
-  per-CPU TSS/GDT, and IOAPIC routing are the next layer.
+- APs run preemptive kernel threads with per-CPU TSS/GDT, privilege stacks,
+  LAPIC timers, and round-robin scheduling.  User-mode tasks, syscalls, the
+  desktop, and the file-descriptor/heap state still live on CPU 0; unifying
+  user tasks across CPUs, IPIs, and IOAPIC routing are the next layer.
+- AP worker task slots are not recycled yet; the test scheduler exposes 16
+  kernel task slots.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
   is switched with the task, so a 100 Hz timer interrupt in ring 3 can
   preempt the desktop, run a kernel thread or another user process, and
@@ -413,8 +418,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   and ring-3 preemption counters
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 - SMP: QEMU `-smp 4` reports four MADT CPUs; APs 1-3 come online through
-  INIT-SIPI-SIPI and their heartbeats advance; the single-CPU self-test still
-  passes
+  INIT-SIPI-SIPI; `apspawn` starts workers on each AP; with two workers per
+  AP, the per-CPU scheduler round-robins them (both works and switch counts
+  advance) while LAPIC ticks continue; the single-CPU self-test still passes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and

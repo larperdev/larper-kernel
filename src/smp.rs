@@ -9,7 +9,7 @@ use core::ptr;
 use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::acpi::{self, MAX_CPUS};
-use crate::arch::{apic, cpu, interrupts, pit};
+use crate::arch::{apic, cpu, gdt, idt, interrupts, pit};
 use crate::sync::SyncUnsafeCell;
 
 const AP_STACK_SIZE: usize = 16 * 1024;
@@ -101,15 +101,20 @@ pub extern "C" fn ap_entry() -> ! {
 }
 
 extern "C" fn ap_main(index: usize) -> ! {
+    gdt::init_ap(index);
+    idt::load();
     AP_ONLINE[index].store(true, Ordering::SeqCst);
-    let mut value = 0u64;
-    loop {
-        value = value.wrapping_add(1);
-        AP_HEARTBEAT[index].store(value, Ordering::Relaxed);
-        for _ in 0..4096 {
-            core::hint::spin_loop();
-        }
+    crate::ap_sched::start(index)
+}
+
+pub fn note_heartbeat(index: usize) {
+    if index < MAX_CPUS {
+        AP_HEARTBEAT[index].fetch_add(1, Ordering::Relaxed);
     }
+}
+
+pub fn current_index() -> usize {
+    ap_index(apic::id()).unwrap_or(0)
 }
 
 pub fn init() {
@@ -123,6 +128,12 @@ pub fn init() {
         crate::println!("smp: local APIC unavailable");
         return;
     };
+    crate::println!("smp: local APIC {} enabled", bsp);
+    if apic::calibrate_timer() {
+        crate::println!("smp: LAPIC timer calibrated");
+    } else {
+        crate::println!("smp: LAPIC timer calibration failed");
+    }
     BSP_APIC_ID.store(bsp as u64, Ordering::SeqCst);
 
     {
@@ -159,6 +170,7 @@ pub fn init() {
         if !cpu.enabled || cpu.apic_id == bsp {
             continue;
         }
+        crate::println!("smp: starting CPU {} APIC {}", index, cpu.apic_id);
         apic::send_init(cpu.apic_id);
         delay_ms(10);
         apic::send_sipi(cpu.apic_id, 0x08);

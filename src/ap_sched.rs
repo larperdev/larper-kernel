@@ -1,0 +1,357 @@
+//! Preemptive round-robin scheduler for application processors.
+//!
+//! Tasks are pinned to one CPU.  APs run the idle loop on their boot stack;
+//! the LAPIC timer vector 0x40 preempts them and switches between kernel
+//! threads.  CPU 0 remains owned by the original scheduler.
+
+use core::ptr;
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use crate::acpi::MAX_CPUS;
+use crate::arch::{apic, cpu, gdt, interrupts};
+use crate::sync::{SpinLock, SyncUnsafeCell};
+
+const MAX_AP_TASKS: usize = 16;
+const STACK_SIZE: usize = 16 * 1024;
+const NAME_SIZE: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Unused,
+    Ready,
+    Running,
+    Dead,
+}
+
+impl State {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unused => "unused",
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Dead => "dead",
+        }
+    }
+}
+
+#[repr(align(16))]
+#[derive(Clone, Copy)]
+struct FxArea {
+    bytes: [u8; 512],
+}
+
+impl FxArea {
+    const fn new() -> Self {
+        Self { bytes: [0; 512] }
+    }
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct ApTask {
+    fx: FxArea,
+    saved_rsp: u64,
+    id: u64,
+    cpu: u8,
+    switches: u64,
+    work: u64,
+    name: [u8; NAME_SIZE],
+    name_len: usize,
+    entry: Option<fn()>,
+    state: State,
+}
+
+impl ApTask {
+    const fn new() -> Self {
+        Self {
+            fx: FxArea::new(),
+            saved_rsp: 0,
+            id: 0,
+            cpu: 0,
+            switches: 0,
+            work: 0,
+            name: [0; NAME_SIZE],
+            name_len: 0,
+            entry: None,
+            state: State::Unused,
+        }
+    }
+
+    fn set_name(&mut self, name: &[u8]) {
+        let length = name.len().min(NAME_SIZE);
+        self.name = [0; NAME_SIZE];
+        self.name[..length].copy_from_slice(&name[..length]);
+        self.name_len = length;
+    }
+}
+
+#[repr(align(16))]
+struct StackArena {
+    bytes: [[u8; STACK_SIZE]; MAX_AP_TASKS],
+}
+
+static STACKS: SyncUnsafeCell<StackArena> = SyncUnsafeCell::new(StackArena {
+    bytes: [[0; STACK_SIZE]; MAX_AP_TASKS],
+});
+static TASKS: SpinLock<[ApTask; MAX_AP_TASKS]> =
+    SpinLock::new([const { ApTask::new() }; MAX_AP_TASKS]);
+static CPU_CURRENT: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(usize::MAX) }; MAX_CPUS];
+static CPU_TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static IDLE_RSP: SyncUnsafeCell<[u64; MAX_CPUS]> = SyncUnsafeCell::new([0; MAX_CPUS]);
+static IDLE_FX: SyncUnsafeCell<[FxArea; MAX_CPUS]> = SyncUnsafeCell::new([FxArea::new(); MAX_CPUS]);
+static STARTED: AtomicBool = AtomicBool::new(false);
+static NEXT_ID: AtomicU64 = AtomicU64::new(0x1000);
+
+extern "C" {
+    fn task_switch(old_rsp: *mut u64, new_rsp: u64, old_fx: *mut u8, new_fx: *const u8);
+}
+
+fn stack_top(index: usize) -> u64 {
+    let arena = STACKS.get();
+    unsafe {
+        let base = ptr::addr_of_mut!((*arena).bytes) as *mut u8;
+        base.add((index + 1) * STACK_SIZE) as u64 & !15
+    }
+}
+
+fn prepare_fx(fx: &mut FxArea) {
+    fx.bytes.fill(0);
+    fx.bytes[0..2].copy_from_slice(&0x037Fu16.to_le_bytes());
+    fx.bytes[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+}
+
+unsafe fn prepare_stack(index: usize) -> u64 {
+    let top = stack_top(index);
+    let return_slot = top - 16;
+    let frame = (return_slot - 48) as *mut u64;
+    ptr::write_bytes(frame as *mut u8, 0, 64);
+    frame
+        .add(6)
+        .write_volatile(ap_task_entry as *const () as u64);
+    frame as u64
+}
+
+pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
+    if cpu == 0 || cpu >= MAX_CPUS || !crate::smp::is_online(cpu) {
+        return None;
+    }
+    let enabled = interrupts::disable();
+    let mut tasks = TASKS.lock();
+    let slot = tasks.iter().position(|task| task.state == State::Unused)?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let task = &mut tasks[slot];
+    task.id = id;
+    task.cpu = cpu as u8;
+    task.entry = Some(entry);
+    task.state = State::Ready;
+    task.switches = 0;
+    task.work = 0;
+    task.set_name(name);
+    prepare_fx(&mut task.fx);
+    task.saved_rsp = unsafe { prepare_stack(slot) };
+    drop(tasks);
+    if enabled {
+        interrupts::enable();
+    }
+    Some(id)
+}
+
+extern "C" fn ap_task_entry() -> ! {
+    interrupts::enable();
+    let cpu = crate::smp::current_index();
+    let index = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    let entry = {
+        let tasks = TASKS.lock();
+        tasks.get(index).and_then(|task| task.entry)
+    };
+    if let Some(entry) = entry {
+        entry();
+    }
+    exit_current(cpu, index)
+}
+
+fn exit_current(cpu: usize, index: usize) -> ! {
+    interrupts::disable();
+    let (old_rsp, old_fx) = {
+        let mut tasks = TASKS.lock();
+        if let Some(task) = tasks.get_mut(index) {
+            task.state = State::Dead;
+            (
+                ptr::addr_of_mut!(task.saved_rsp),
+                ptr::addr_of_mut!(task.fx.bytes) as *mut u8,
+            )
+        } else {
+            cpu::halt_forever();
+        }
+    };
+    CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
+    let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
+    let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
+    unsafe {
+        task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
+    }
+    loop {
+        interrupts::halt();
+    }
+}
+
+pub fn on_timer() {
+    let cpu = crate::smp::current_index();
+    if cpu == 0 || cpu >= MAX_CPUS {
+        return;
+    }
+    CPU_TICKS[cpu].fetch_add(1, Ordering::Relaxed);
+    crate::smp::note_heartbeat(cpu);
+    if !STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    schedule(cpu);
+}
+
+fn schedule(cpu: usize) {
+    let mut tasks = TASKS.lock();
+    let current = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    if current < MAX_AP_TASKS {
+        let task = &mut tasks[current];
+        if task.state == State::Running {
+            task.state = State::Ready;
+        }
+    }
+    let start = if current < MAX_AP_TASKS {
+        (current + 1) % MAX_AP_TASKS
+    } else {
+        0
+    };
+    let mut next = None;
+    for offset in 0..MAX_AP_TASKS {
+        let index = (start + offset) % MAX_AP_TASKS;
+        let task = &tasks[index];
+        if index != current && task.state == State::Ready && task.cpu as usize == cpu {
+            next = Some(index);
+            break;
+        }
+    }
+    let Some(next) = next else {
+        if current < MAX_AP_TASKS {
+            let task = &mut tasks[current];
+            if task.state == State::Ready {
+                task.state = State::Running;
+            } else {
+                CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
+                let old_rsp = ptr::addr_of_mut!(task.saved_rsp);
+                let old_fx = ptr::addr_of_mut!(task.fx.bytes) as *mut u8;
+                let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
+                let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
+                drop(tasks);
+                unsafe {
+                    task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
+                }
+                return;
+            }
+        }
+        return;
+    };
+
+    let next_rsp = tasks[next].saved_rsp;
+    let next_fx = ptr::addr_of!(tasks[next].fx.bytes) as *const u8;
+    let (old_rsp, old_fx) = if current < MAX_AP_TASKS {
+        tasks[current].state = State::Ready;
+        (
+            ptr::addr_of_mut!(tasks[current].saved_rsp),
+            ptr::addr_of_mut!(tasks[current].fx.bytes) as *mut u8,
+        )
+    } else {
+        (
+            unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) },
+            unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 },
+        )
+    };
+    tasks[next].state = State::Running;
+    tasks[next].switches = tasks[next].switches.wrapping_add(1);
+    CPU_CURRENT[cpu].store(next, Ordering::Release);
+    gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
+    drop(tasks);
+    compiler_fence(Ordering::SeqCst);
+    unsafe {
+        task_switch(old_rsp, next_rsp, old_fx, next_fx);
+    }
+}
+
+pub fn start(cpu: usize) -> ! {
+    CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
+    CPU_TICKS[cpu].store(0, Ordering::Relaxed);
+    unsafe {
+        (*IDLE_RSP.get())[cpu] = 0;
+    }
+    gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
+    apic::start_periodic_timer();
+    STARTED.store(true, Ordering::SeqCst);
+    interrupts::enable();
+    loop {
+        interrupts::halt();
+    }
+}
+
+pub fn worker_main() {
+    loop {
+        add_work(1);
+        for _ in 0..4096 {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+pub fn add_work(amount: u64) {
+    let enabled = interrupts::disable();
+    let cpu = crate::smp::current_index();
+    let index = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    if index < MAX_AP_TASKS {
+        let mut tasks = TASKS.lock();
+        tasks[index].work = tasks[index].work.saturating_add(amount);
+    }
+    if enabled {
+        interrupts::enable();
+    }
+}
+
+pub fn cpu_ticks(cpu: usize) -> u64 {
+    if cpu < MAX_CPUS {
+        CPU_TICKS[cpu].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ApTaskInfo {
+    pub id: u64,
+    pub cpu: u8,
+    pub state: &'static str,
+    pub name: [u8; NAME_SIZE],
+    pub name_len: usize,
+    pub work: u64,
+    pub switches: u64,
+}
+
+pub fn for_each_task(mut visit: impl FnMut(&ApTaskInfo)) {
+    let enabled = interrupts::disable();
+    let tasks = TASKS.lock();
+    for task in tasks.iter() {
+        if task.state == State::Unused {
+            continue;
+        }
+        visit(&ApTaskInfo {
+            id: task.id,
+            cpu: task.cpu,
+            state: task.state.label(),
+            name: task.name,
+            name_len: task.name_len,
+            work: task.work,
+            switches: task.switches,
+        });
+    }
+    drop(tasks);
+    if enabled {
+        interrupts::enable();
+    }
+}

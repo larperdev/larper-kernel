@@ -96,6 +96,7 @@ extern "C" {
     fn irq_45();
     fn irq_46();
     fn irq_47();
+    fn irq_64();
 
     fn isr_128();
 }
@@ -137,12 +138,26 @@ pub fn init() {
         for (index, handler) in IRQ_HANDLERS.iter().enumerate() {
             set_gate(idt, 32 + index, *handler as usize as u64, 0, 0);
         }
+        set_gate(
+            idt,
+            crate::arch::apic::timer_vector() as usize,
+            irq_64 as *const () as usize as u64,
+            0,
+            0,
+        );
         set_gate(idt, 0x80, isr_128 as *const () as usize as u64, 0, 3);
+    }
+    load();
+}
 
-        let pointer = DescriptorTablePointer {
-            limit: (256 * size_of::<IdtEntry>() - 1) as u16,
-            base: idt as u64,
-        };
+/// Load the shared kernel IDT on the current CPU.
+pub fn load() {
+    let idt = IDT.get();
+    let pointer = DescriptorTablePointer {
+        limit: (256 * size_of::<IdtEntry>() - 1) as u16,
+        base: idt as u64,
+    };
+    unsafe {
         asm!(
             "lidt [{}]",
             in(reg) &pointer,
@@ -291,6 +306,10 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         47 => {
             // Spurious IRQ15: acknowledge the cascade on the master PIC only.
             pic::eoi(2);
+        }
+        64 => {
+            crate::arch::apic::eoi();
+            crate::ap_sched::on_timer();
         }
         _ => {
             console::emergency_print(format_args!("unexpected interrupt vector {}\n", vector));

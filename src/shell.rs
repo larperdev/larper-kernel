@@ -1,4 +1,5 @@
 use crate::acpi;
+use crate::ap_sched;
 use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
@@ -44,6 +45,8 @@ const COMMANDS: &[&str] = &[
     "ahci",
     "usb",
     "smp",
+    "apspawn",
+    "apsched",
     "storage",
     "fat",
     "fatls",
@@ -420,6 +423,8 @@ fn execute(command: &str, history: &History) {
         "ahci" => ahci_info(),
         "usb" => usb_info(),
         "smp" => smp_info(),
+        "apspawn" => ap_spawn(),
+        "apsched" => ap_sched_info(),
         "storage" => storage_info(),
         "fat" => fat_info(),
         "fatls" => fat_list(rest),
@@ -778,6 +783,54 @@ fn ahci_info() {
     }
 }
 
+fn ap_spawn() {
+    let Some(info) = acpi::info() else {
+        println!("apspawn: no ACPI MADT");
+        return;
+    };
+    let mut spawned = 0usize;
+    for cpu in 1..info.cpu_count {
+        if !smp::is_online(cpu) {
+            continue;
+        }
+        match ap_sched::spawn_on(cpu, b"worker", ap_sched::worker_main) {
+            Some(id) => {
+                println!("apspawn: cpu {} task {} 'worker'", cpu, id);
+                spawned += 1;
+            }
+            None => println!("apspawn: cpu {} has no free task slot", cpu),
+        }
+    }
+    if spawned == 0 {
+        println!("apspawn: no APs available");
+    }
+}
+
+fn ap_sched_info() {
+    let Some(info) = acpi::info() else {
+        println!("apsched: no ACPI MADT");
+        return;
+    };
+    for cpu in 0..info.cpu_count {
+        if cpu == 0 {
+            continue;
+        }
+        println!(
+            "cpu {}: {} ticks, heartbeat {}",
+            cpu,
+            ap_sched::cpu_ticks(cpu),
+            smp::heartbeat(cpu)
+        );
+    }
+    ap_sched::for_each_task(|task| {
+        let name = core::str::from_utf8(&task.name[..task.name_len]).unwrap_or("?");
+        println!(
+            "  task {} cpu {} {} '{}' work {} switches {}",
+            task.id, task.cpu, task.state, name, task.work, task.switches
+        );
+    });
+}
+
 fn smp_info() {
     match acpi::info() {
         Some(info) => {
@@ -974,6 +1027,8 @@ fn help() {
     println!("  ahci              probe the AHCI SATA controller");
     println!("  usb               probe the xHCI USB storage device");
     println!("  smp               show CPU/APIC topology and AP heartbeats");
+    println!("  apspawn           start one kernel worker on every AP");
+    println!("  apsched           show AP scheduler tasks and per-CPU ticks");
     println!("  storage           show the selected persistent block device");
     println!("  fat               show the mounted FAT32 volume");
     println!("  fatls [path]      list a FAT32 directory");

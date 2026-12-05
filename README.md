@@ -69,7 +69,8 @@ graphical environment.
 - Multicore search: helper workers share the engine address space and run in
   ring 3 on the application processors, with park/unpark scheduling, a
   reschedule IPI for immediate wake, and shared TT/history/network; the
-  service sizes itself from the online CPU count
+  service sizes itself from the online CPU count and uses a 128 MiB hash on
+  up to four CPUs (64 MiB above that) within a 320 MiB engine heap
 - Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
   search budgets, and the service accepts depth-only, time-only, or combined
   limits

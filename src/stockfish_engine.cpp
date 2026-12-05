@@ -179,7 +179,8 @@ int main() {
     if (threadCount > 16)
         threadCount = 16;
     threads.set(NumaConfig{}, shared, updates, usize(threadCount));
-    tt.resize(16, threads);
+    const int hashMb = threadCount <= 4 ? 128 : 64;
+    tt.resize(hashMb, threads);
 
     const long channel = channel_create();
     if (channel < 0) {

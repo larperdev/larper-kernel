@@ -32,6 +32,7 @@ fn main() {
     );
     build_c_app(&manifest, &out);
     build_ipc_app(&manifest, &out);
+    build_stockfish(&manifest, &out);
     build_cpp_app(&manifest, &out);
 
     println!("cargo:rerun-if-changed=src/desktop_user.rs");
@@ -41,6 +42,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/minic.c");
     println!("cargo:rerun-if-changed=src/hello.c");
     println!("cargo:rerun-if-changed=src/ipc.c");
+    println!("cargo:rerun-if-changed=src/stockfish_perft.cpp");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src/position.cpp");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src/position.h");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src/movegen.cpp");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src/bitboard.cpp");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src/attacks.cpp");
     println!("cargo:rerun-if-changed=src/minicpp.cpp");
     println!("cargo:rerun-if-changed=src/hello_cpp.cpp");
     println!("cargo:rerun-if-changed=src/cpp_compat.h");
@@ -250,5 +257,77 @@ fn build_ipc_app(manifest: &str, out: &Path) {
         .expect("failed to link the IPC app");
     if !status.success() {
         panic!("IPC app link failed");
+    }
+}
+
+fn build_stockfish(manifest: &str, out: &Path) {
+    let sources = [
+        ("third_party/stockfish/src/position.cpp", "sf_position.o"),
+        ("third_party/stockfish/src/movegen.cpp", "sf_movegen.o"),
+        ("third_party/stockfish/src/bitboard.cpp", "sf_bitboard.o"),
+        ("third_party/stockfish/src/attacks.cpp", "sf_attacks.o"),
+        ("src/stockfish_perft.cpp", "stockfish_perft.o"),
+    ];
+    for (source, object) in sources {
+        let status = Command::new("g++")
+            .args([
+                "-c",
+                "-fno-builtin",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-fno-stack-protector",
+                "-fno-pic",
+                "-fno-pie",
+                "-fno-asynchronous-unwind-tables",
+                "-fno-unwind-tables",
+                "-mno-red-zone",
+                "-mcmodel=large",
+                "-O2",
+                "-std=c++17",
+                "-DNDEBUG",
+                "-ffunction-sections",
+                "-fdata-sections",
+                "-Wall",
+                "-Wextra",
+                "-I",
+                &format!("{manifest}/third_party/stockfish/src"),
+                "-o",
+                out.join(object).to_str().expect("OUT_DIR path"),
+                &format!("{manifest}/{source}"),
+            ])
+            .status()
+            .expect("failed to run g++ for Stockfish");
+        if !status.success() {
+            panic!("Stockfish compilation failed for {source}");
+        }
+    }
+    let status = Command::new("ld")
+        .args([
+            "-m",
+            "elf_x86_64",
+            "-T",
+            &format!("{manifest}/userspace.ld"),
+            "-static",
+            "-nostdlib",
+            "-z",
+            "max-page-size=0x1000",
+            "--gc-sections",
+            "-o",
+            out.join("stockfish.elf").to_str().expect("OUT_DIR path"),
+            out.join("crt0.o").to_str().expect("OUT_DIR path"),
+            out.join("minic.o").to_str().expect("OUT_DIR path"),
+            out.join("minicpp.o").to_str().expect("OUT_DIR path"),
+            out.join("sf_position.o").to_str().expect("OUT_DIR path"),
+            out.join("sf_movegen.o").to_str().expect("OUT_DIR path"),
+            out.join("sf_bitboard.o").to_str().expect("OUT_DIR path"),
+            out.join("sf_attacks.o").to_str().expect("OUT_DIR path"),
+            out.join("stockfish_perft.o")
+                .to_str()
+                .expect("OUT_DIR path"),
+        ])
+        .status()
+        .expect("failed to link Stockfish");
+    if !status.success() {
+        panic!("Stockfish link failed");
     }
 }

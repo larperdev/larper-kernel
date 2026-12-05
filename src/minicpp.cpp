@@ -1,5 +1,7 @@
 #include "cpp_compat.h"
 #include <cstddef>
+#include <string>
+#include <bits/basic_string.tcc>
 
 extern "C" void *malloc(size_t);
 extern "C" void free(void *);
@@ -106,3 +108,5 @@ extern "C" void __cxa_guard_release(unsigned long long *guard) {
 extern "C" void __cxa_guard_abort(unsigned long long *) {}
 
 void *__dso_handle = nullptr;
+
+template class std::basic_string<char>;

@@ -13,6 +13,7 @@ use crate::memory::{frames, heap, paging};
 use crate::ramfs;
 use crate::sched;
 use crate::selftest;
+use crate::stockfish;
 use crate::ui;
 use crate::user;
 use crate::{print, println};
@@ -56,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "hellocpp",
     "echoserver",
     "ipc",
+    "stockfish",
     "ring3",
     "user",
     "history",
@@ -380,6 +382,9 @@ fn execute(command: &str, history: &History) {
         }
         "ipc" => {
             ipc_app::run();
+        }
+        "stockfish" => {
+            stockfish::run();
         }
         "uspawn" => match job::spawn() {
             Ok(id) => println!("started background user task {}", id),
@@ -762,6 +767,7 @@ fn help() {
     println!("  hellocpp          run the demo C++ app (vector/sort/optional)");
     println!("  echoserver        start the kernel echo IPC service");
     println!("  ipc               run the C IPC client against echo");
+    println!("  stockfish         run the Stockfish core perft demo");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

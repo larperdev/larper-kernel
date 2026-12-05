@@ -459,22 +459,7 @@ impl Position {
         next
     }
 
-    pub fn perft(&self, depth: u8) -> u64 {
-        if depth == 0 {
-            return 1;
-        }
-        let mut moves = [Move::empty(); 128];
-        let count = self.legal_moves(&mut moves);
-        if depth == 1 {
-            return count as u64;
-        }
-        let mut nodes = 0;
-        for index in 0..count {
-            let child = self.apply(&moves[index]);
-            nodes += child.perft(depth - 1);
-        }
-        nodes
-    }
+
 }
 
 const VALUES: [i32; 7] = [0, 100, 320, 330, 500, 900, 20000];

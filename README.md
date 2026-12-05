@@ -52,6 +52,8 @@ graphical environment.
   with kind/state/runtime/switches
 - `SYS_SYSINFO` and `SYS_TASKS` expose kernel memory, scheduler, and task data
   to userland; idle ticks make the CPU percentage meaningful
+- Actual Stockfish 17 move-generation core vendored under GPLv3, with a
+  `Position::set_start()` port; it runs in ring 3 and passes perft
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -186,6 +188,7 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `hellocpp` | run the demo C++ app (vector/sort/string/optional) |
 | `echoserver` | start the kernel echo IPC service |
 | `ipc` | run the C IPC client against the `echo` service |
+| `stockfish` | run the Stockfish core perft demo |
 | `ps` | list tasks, kind, state, runtime ticks, switches, and work |
 | `spawn [name]` | start a preemptible kernel worker thread |
 | `kill <id>` | stop a task created with `spawn` |
@@ -220,6 +223,9 @@ src/
   ipc_demo.rs       kernel echo service
   ipc_app.rs        C IPC client launcher
   ipc.c             C IPC client
+  stockfish_perft.cpp  Stockfish core perft harness
+  stockfish.rs      Stockfish perft launcher
+third_party/stockfish/  vendored Stockfish source (GPLv3)
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -271,6 +277,12 @@ scripts/             build, USB image, run, test
 - Each user task has a small file-descriptor table over the volatile ramfs.
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
+- The Stockfish integration currently runs the real Stockfish 17 position,
+  bitboard, attack, and move-generation code.  A `set_start()` method bypasses
+  FEN/sstream/UCI, UCI/iostream/fen functions were removed for this build, and
+  the code is linked with `--gc-sections`.  The search, threads, chrono, and
+  NNUE evaluation are not ported yet.  The default NNUE net is 132 MiB, so it
+  needs a file-backed/shared-memory mapping rather than an embedded array.
 - The btop dashboard asks the kernel for a `SysInfo` snapshot and up to 12
   task records.  `SYS_YIELD` counts time spent halted as idle, so the CPU
   percentage reflects actual work rather than time spent waiting for input.
@@ -327,8 +339,8 @@ The portable-app path is native POSIX, not a Linux binary ABI:
    filesystem)
 6. SDL2 framebuffer/input backend and a window server
 7. Build SDK for recompiling C/C++ apps
-8. Stockfish as a separate engine process, single-threaded, embedded NNUE,
-   validated with upstream perft/bench
+8. Stockfish search/threads/chrono and NNUE; movegen perft is done, but the
+   full engine and the 132 MiB net mapping are still pending
 
 The target is source portability with native performance: apps are recompiled
 against the Larper SDK, not run as unmodified Linux binaries.
@@ -365,6 +377,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - IPC: `ipc` before the server reports service-not-found; after `echoserver`
   it receives `ipc reply: ping from C`, exits 0, and `ps` shows the echo
   service blocked
+- Stockfish core perft in ring 3:
+  `perft 1 = 20`, `perft 2 = 400`, `perft 3 = 8902`, `perft 4 = 197281`
 - Btop: 100% CPU while a worker runs, 63% long-run average, five tasks
   (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
   and ring-3 preemption counters

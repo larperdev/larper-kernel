@@ -1,7 +1,6 @@
 #include "cpp_compat.h"
 #include <algorithm>
 #include <string>
-#include <bits/basic_string.tcc>
 #include <optional>
 #include <vector>
 
@@ -19,4 +18,3 @@ int main() {
     return 0;
 }
 
-template class std::basic_string<char>;

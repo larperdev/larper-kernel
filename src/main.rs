@@ -26,6 +26,7 @@ mod ramfs;
 mod sched;
 mod selftest;
 mod shell;
+mod stockfish;
 mod sync;
 mod syscall;
 mod ui;

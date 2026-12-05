@@ -1,4 +1,4 @@
-.PHONY: all build run test usb-image clean
+.PHONY: all build run test usb-image usb-image-nnue clean
 
 all: build
 
@@ -13,6 +13,9 @@ test:
 
 usb-image:
 	./scripts/build-usb.sh
+
+usb-image-nnue:
+	GRUB_CFG="$(CURDIR)/boot/grub-nnue.cfg" ./scripts/build-usb.sh
 
 clean:
 	cargo clean

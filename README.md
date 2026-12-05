@@ -133,11 +133,17 @@ If QEMU/OVMF or `mtools` are not installed locally, the scripts use the Docker
 image named by `QEMU_IMAGE` / `TOOLS_IMAGE` (default `lnt-qemu:latest`).  That
 image must contain QEMU, OVMF, `mkfs.fat`, `mmd`, `mcopy`, and `parted`.
 
+`make usb-image-nnue` copies `build/nnue.nnue` into the image as
+`/boot/nn-cffaa7088d7d.nnue`.  Put a copy of the 132 MiB Stockfish net there
+(it is not committed to the repository); without it the image still boots and
+the chess app uses its built-in fallback engine.
+
 ## Build and run
 
 ```sh
-make build      # kernel, userspace desktop, and build/esp.img
-make usb-image  # 512 MiB MBR/FAT32 image: build/larper-usb.img
+make build           # kernel, userspace desktop, and build/esp.img
+make usb-image       # 512 MiB MBR/FAT32 image: build/larper-usb.img
+make usb-image-nnue  # same, with boot/grub-nnue.cfg and the NNUE net
 make run        # interactive QEMU serial console
 make test       # automated GRUB/OVMF self-test
 ```
@@ -508,12 +514,18 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
+- USB-ready image: `make usb-image-nnue` produces a 512 MiB MBR/FAT32 disk
+  containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; booting that
+  image through emulated xHCI USB storage starts the multicore engine, and
+  the desktop level saved to `/larper.cfg` reloads after reboot
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and
   SuperSpeed, INQUIRY/READ CAPACITY work, `fattest` passes, and
   `/boot/persist.txt` survived a reboot with a clean `fsck.fat`
 - USB recovery: a timed-out transfer re-enumerates the controller and retries
   successfully
 
-The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted
-from the physical device under QEMU using a snapshot.  Re-flashing the physical
-stick is deferred until Stockfish 17 is playable and fully tested.
+The USB-ready image is a 512 MiB MBR/FAT32 UEFI disk.  `make usb-image-nnue`
+includes the 132 MiB NNUE net; the image has been booted as emulated xHCI USB
+storage, the engine came up multicore, and `/larper.cfg` persisted on that same
+boot volume across a reboot.  The physical stick has not been re-flashed in
+this session.

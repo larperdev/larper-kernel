@@ -84,6 +84,8 @@ graphical environment.
   trampoline that brings application processors online from a 16-bit entry
 - Per-CPU GDT/TSS stacks, shared IDT, calibrated LAPIC timers, and a pinned
   preemptive kernel-thread scheduler on every application processor
+- Ring-3 tasks on APs with per-CPU CR3/TSS switching and syscall routing;
+  kernel high-half mappings are shared into every process address space
 - Automated in-kernel self-test via `make test`
 
 ## Requirements
@@ -267,12 +269,14 @@ scripts/             build, USB image, run, test
 - The scheduler is still BSP-only.  Kernel threads are preemptively scheduled
   at 100 Hz with round-robin selection, per-task kernel stacks, and FXSAVE
   state.  A never-yielding worker is still preempted by the timer.
-- APs run preemptive kernel threads with per-CPU TSS/GDT, privilege stacks,
-  LAPIC timers, and round-robin scheduling.  User-mode tasks, syscalls, the
-  desktop, and the file-descriptor/heap state still live on CPU 0; unifying
-  user tasks across CPUs, IPIs, and IOAPIC routing are the next layer.
-- AP worker task slots are not recycled yet; the test scheduler exposes 16
-  kernel task slots.
+- APs run preemptive kernel and ring-3 tasks with per-CPU TSS/GDT, privilege
+  stacks, LAPIC timers, CR3 switching, and round-robin scheduling.  AP user
+  syscalls currently cover ticks, yield, and exit; mmap, file descriptors,
+  IPC, shared-address-space threads, and engine integration are still CPU 0
+  or unimplemented.  AP worker task slots and process images are not reaped
+  yet; the test scheduler exposes 16 AP task slots.
+- The syscall/scheduler ownership on CPU 0 is still the original single-CPU
+  path; IPIs, IOAPIC routing, and unified cross-CPU process state are next.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
   is switched with the task, so a 100 Hz timer interrupt in ring 3 can
   preempt the desktop, run a kernel thread or another user process, and
@@ -420,7 +424,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - SMP: QEMU `-smp 4` reports four MADT CPUs; APs 1-3 come online through
   INIT-SIPI-SIPI; `apspawn` starts workers on each AP; with two workers per
   AP, the per-CPU scheduler round-robins them (both works and switch counts
-  advance) while LAPIC ticks continue; the single-CPU self-test still passes
+  advance) while LAPIC ticks continue
+- SMP user mode: `apuspawn` loads the worker ELF into three independent
+  address spaces; each runs in ring 3 on its AP, receives ticks, and exits
+  with status 7 after its 1500-tick loop; LAPIC ticks keep advancing
+- The single-CPU self-test still passes after the address-space sharing and
+  per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and

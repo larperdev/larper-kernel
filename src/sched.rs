@@ -254,9 +254,9 @@ fn set_task_rsp0(index: usize) {
     let sched = scheduler();
     unsafe {
         if (*sched).tasks[index].user {
-            gdt::set_rsp0(stack_top(index));
+            gdt::set_rsp0(0, stack_top(index));
         } else {
-            gdt::set_rsp0(gdt::privilege_stack_top());
+            gdt::set_rsp0(0, gdt::privilege_stack_top(0));
         }
     }
 }

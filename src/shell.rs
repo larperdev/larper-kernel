@@ -12,6 +12,7 @@ use crate::ipc_demo;
 use crate::job;
 use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
+use crate::process;
 use crate::ramfs;
 use crate::sched;
 use crate::selftest;
@@ -47,6 +48,7 @@ const COMMANDS: &[&str] = &[
     "smp",
     "apspawn",
     "apsched",
+    "apuspawn",
     "storage",
     "fat",
     "fatls",
@@ -425,6 +427,7 @@ fn execute(command: &str, history: &History) {
         "smp" => smp_info(),
         "apspawn" => ap_spawn(),
         "apsched" => ap_sched_info(),
+        "apuspawn" => ap_user_spawn(),
         "storage" => storage_info(),
         "fat" => fat_info(),
         "fatls" => fat_list(rest),
@@ -806,6 +809,36 @@ fn ap_spawn() {
     }
 }
 
+fn ap_user_spawn() {
+    let Some(info) = acpi::info() else {
+        println!("apuspawn: no ACPI MADT");
+        return;
+    };
+    let mut spawned = 0usize;
+    for cpu in 1..info.cpu_count {
+        if !smp::is_online(cpu) {
+            continue;
+        }
+        let Some(image) = process::load(job::worker_image()) else {
+            println!("apuspawn: failed to load worker ELF for cpu {}", cpu);
+            continue;
+        };
+        match ap_sched::spawn_user_on(cpu, b"uworker", image.entry, image.stack_top, image.root) {
+            Some(id) => {
+                println!("apuspawn: cpu {} task {} 'uworker'", cpu, id);
+                spawned += 1;
+            }
+            None => {
+                process::destroy(&image);
+                println!("apuspawn: cpu {} has no free task slot", cpu);
+            }
+        }
+    }
+    if spawned == 0 {
+        println!("apuspawn: no APs available");
+    }
+}
+
 fn ap_sched_info() {
     let Some(info) = acpi::info() else {
         println!("apsched: no ACPI MADT");
@@ -825,8 +858,16 @@ fn ap_sched_info() {
     ap_sched::for_each_task(|task| {
         let name = core::str::from_utf8(&task.name[..task.name_len]).unwrap_or("?");
         println!(
-            "  task {} cpu {} {} '{}' work {} switches {}",
-            task.id, task.cpu, task.state, name, task.work, task.switches
+            "  task {} cpu {} {} '{}' user {} work {} switches {} ticks {} exit {}",
+            task.id,
+            task.cpu,
+            task.state,
+            name,
+            task.user,
+            task.work,
+            task.switches,
+            task.runtime_ticks,
+            task.exit_status
         );
     });
 }
@@ -1028,6 +1069,7 @@ fn help() {
     println!("  usb               probe the xHCI USB storage device");
     println!("  smp               show CPU/APIC topology and AP heartbeats");
     println!("  apspawn           start one kernel worker on every AP");
+    println!("  apuspawn          start a ring-3 worker process on every AP");
     println!("  apsched           show AP scheduler tasks and per-CPU ticks");
     println!("  storage           show the selected persistent block device");
     println!("  fat               show the mounted FAT32 volume");

@@ -59,6 +59,12 @@ struct ApTask {
     name_len: usize,
     entry: Option<fn()>,
     state: State,
+    user: bool,
+    cr3: u64,
+    user_entry: u64,
+    user_stack: u64,
+    runtime_ticks: u64,
+    exit_status: u64,
 }
 
 impl ApTask {
@@ -74,6 +80,12 @@ impl ApTask {
             name_len: 0,
             entry: None,
             state: State::Unused,
+            user: false,
+            cr3: 0,
+            user_entry: 0,
+            user_stack: 0,
+            runtime_ticks: 0,
+            exit_status: 0,
         }
     }
 
@@ -101,6 +113,7 @@ static IDLE_RSP: SyncUnsafeCell<[u64; MAX_CPUS]> = SyncUnsafeCell::new([0; MAX_C
 static IDLE_FX: SyncUnsafeCell<[FxArea; MAX_CPUS]> = SyncUnsafeCell::new([FxArea::new(); MAX_CPUS]);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0x1000);
+static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
     fn task_switch(old_rsp: *mut u64, new_rsp: u64, old_fx: *mut u8, new_fx: *const u8);
@@ -144,6 +157,12 @@ pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
     task.cpu = cpu as u8;
     task.entry = Some(entry);
     task.state = State::Ready;
+    task.user = false;
+    task.user_entry = 0;
+    task.user_stack = 0;
+    task.runtime_ticks = 0;
+    task.exit_status = 0;
+    task.cr3 = KERNEL_CR3.load(Ordering::Acquire);
     task.switches = 0;
     task.work = 0;
     task.set_name(name);
@@ -156,6 +175,66 @@ pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
     Some(id)
 }
 
+pub fn spawn_user_on(cpu: usize, name: &[u8], entry: u64, stack: u64, cr3: u64) -> Option<u64> {
+    if cpu == 0 || cpu >= MAX_CPUS || !crate::smp::is_online(cpu) {
+        return None;
+    }
+    let enabled = interrupts::disable();
+    let mut tasks = TASKS.lock();
+    let slot = tasks.iter().position(|task| task.state == State::Unused)?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let task = &mut tasks[slot];
+    task.id = id;
+    task.cpu = cpu as u8;
+    task.entry = None;
+    task.state = State::Ready;
+    task.user = true;
+    task.cr3 = cr3;
+    task.user_entry = entry;
+    task.user_stack = stack;
+    task.runtime_ticks = 0;
+    task.exit_status = 0;
+    task.switches = 0;
+    task.work = 0;
+    task.set_name(name);
+    prepare_fx(&mut task.fx);
+    task.saved_rsp = unsafe { prepare_stack(slot) };
+    drop(tasks);
+    if enabled {
+        interrupts::enable();
+    }
+    Some(id)
+}
+
+pub fn exit_current_user(status: u64) -> ! {
+    let cpu = crate::smp::current_index();
+    let index = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    if index < MAX_AP_TASKS {
+        let mut tasks = TASKS.lock();
+        tasks[index].exit_status = status;
+    }
+    exit_current(cpu, index)
+}
+
+pub fn yield_now() {
+    let cpu = crate::smp::current_index();
+    if STARTED.load(Ordering::Acquire) {
+        schedule(cpu);
+    }
+}
+
+pub fn dispatch(frame: &mut crate::arch::idt::InterruptFrame) {
+    frame.rax = match frame.rax {
+        2 => exit_current_user(frame.rdi),
+        3 => crate::arch::pit::ticks(),
+        8 => {
+            yield_now();
+            0
+        }
+        _ => u64::MAX,
+    };
+}
+
 extern "C" fn ap_task_entry() -> ! {
     interrupts::enable();
     let cpu = crate::smp::current_index();
@@ -164,6 +243,16 @@ extern "C" fn ap_task_entry() -> ! {
         let tasks = TASKS.lock();
         tasks.get(index).and_then(|task| task.entry)
     };
+    let (user, user_entry, user_stack) = {
+        let tasks = TASKS.lock();
+        match tasks.get(index) {
+            Some(task) if task.user => (true, task.user_entry, task.user_stack),
+            _ => (false, 0, 0),
+        }
+    };
+    if user {
+        crate::user::start(user_entry, user_stack);
+    }
     if let Some(entry) = entry {
         entry();
     }
@@ -186,6 +275,7 @@ fn exit_current(cpu: usize, index: usize) -> ! {
     };
     CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
     let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
+    crate::arch::cpu::write_cr3(KERNEL_CR3.load(Ordering::Acquire));
     let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
     unsafe {
         task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
@@ -202,6 +292,11 @@ pub fn on_timer() {
     }
     CPU_TICKS[cpu].fetch_add(1, Ordering::Relaxed);
     crate::smp::note_heartbeat(cpu);
+    let current = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    if current < MAX_AP_TASKS {
+        let mut tasks = TASKS.lock();
+        tasks[current].runtime_ticks = tasks[current].runtime_ticks.wrapping_add(1);
+    }
     if !STARTED.load(Ordering::Acquire) {
         return;
     }
@@ -269,7 +364,12 @@ fn schedule(cpu: usize) {
     tasks[next].state = State::Running;
     tasks[next].switches = tasks[next].switches.wrapping_add(1);
     CPU_CURRENT[cpu].store(next, Ordering::Release);
-    gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
+    if tasks[next].user {
+        gdt::set_rsp0(cpu, stack_top(next));
+    } else {
+        gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
+    }
+    crate::arch::cpu::write_cr3(tasks[next].cr3);
     drop(tasks);
     compiler_fence(Ordering::SeqCst);
     unsafe {
@@ -278,6 +378,7 @@ fn schedule(cpu: usize) {
 }
 
 pub fn start(cpu: usize) -> ! {
+    KERNEL_CR3.store(crate::arch::cpu::read_cr3() & !0xFFF, Ordering::Release);
     CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
     CPU_TICKS[cpu].store(0, Ordering::Relaxed);
     unsafe {
@@ -331,6 +432,9 @@ pub struct ApTaskInfo {
     pub name_len: usize,
     pub work: u64,
     pub switches: u64,
+    pub runtime_ticks: u64,
+    pub user: bool,
+    pub exit_status: u64,
 }
 
 pub fn for_each_task(mut visit: impl FnMut(&ApTaskInfo)) {
@@ -348,6 +452,9 @@ pub fn for_each_task(mut visit: impl FnMut(&ApTaskInfo)) {
             name_len: task.name_len,
             work: task.work,
             switches: task.switches,
+            runtime_ticks: task.runtime_ticks,
+            user: task.user,
+            exit_status: task.exit_status,
         });
     }
     drop(tasks);

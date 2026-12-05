@@ -110,7 +110,16 @@ unsafe fn table_if_present(entry: u64) -> Option<*mut PageTable> {
     }
 }
 
-/// Create a process PML4 that shares only the kernel identity map.
+/// PML4 entries owned by a user address space rather than shared with the
+/// kernel: code/stack, framebuffer window, and the anonymous heap.
+fn user_pml4_index(index: usize) -> bool {
+    index == pml4_index(HIGHER_HALF)
+        || index == pml4_index(0xFFFF_9000_0000_0000)
+        || index == pml4_index(0xFFFF_A000_0000_0000)
+}
+
+/// Create a process PML4 that shares every kernel mapping except the three
+/// user-owned windows.
 pub fn create_address_space() -> Option<u64> {
     let root = frames::alloc_frame()?;
     unsafe {
@@ -118,7 +127,15 @@ pub fn create_address_space() -> Option<u64> {
         let kernel = cpu::read_cr3() & ADDRESS_MASK;
         let source = kernel as *const PageTable;
         let target = root as *mut PageTable;
-        (*target).entries[0] = (*source).entries[0];
+        for index in 0..512 {
+            if user_pml4_index(index) {
+                continue;
+            }
+            let entry = (*source).entries[index];
+            if entry & PRESENT != 0 {
+                (*target).entries[index] = entry;
+            }
+        }
     }
     Some(root)
 }
@@ -182,7 +199,10 @@ pub fn destroy_address_space(root: u64) {
     }
     unsafe {
         let pml4 = (root & ADDRESS_MASK) as *mut PageTable;
-        for index in 1..512 {
+        for index in 0..512 {
+            if !user_pml4_index(index) {
+                continue;
+            }
             let entry = (*pml4).entries[index];
             if entry & PRESENT == 0 || entry & HUGE != 0 {
                 continue;

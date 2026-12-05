@@ -17,6 +17,10 @@ struct Job {
 
 static JOB: SyncUnsafeCell<Option<Job>> = SyncUnsafeCell::new(None);
 
+pub fn worker_image() -> &'static [u8] {
+    WORKER_ELF
+}
+
 pub fn spawn() -> Result<u64, &'static str> {
     let job = unsafe { &mut *JOB.get() };
     if let Some(existing) = job {

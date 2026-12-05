@@ -85,6 +85,10 @@ struct UserMouseInfo {
 
 pub fn dispatch(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
+    if crate::smp::current_index() != 0 {
+        crate::ap_sched::dispatch(frame);
+        return;
+    }
     frame.rax = match frame.rax {
         SYS_WRITE => sys_write(frame.rdi, frame.rsi as usize),
         SYS_EXIT => {

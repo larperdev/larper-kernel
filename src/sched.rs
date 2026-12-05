@@ -828,51 +828,73 @@ pub fn close_file(fd: u64) -> u64 {
 pub fn mmap(length: u64) -> u64 {
     const MAX_ALLOCATION: u64 = 256 * 1024 * 1024;
     let enabled = interrupts::disable();
-    let result = unsafe {
+    let reservation = unsafe {
         let sched = scheduler();
         let current = (*sched).current;
         let task = &mut (*sched).tasks[current];
         if !task.user || !task.present {
-            u64::MAX
+            None
         } else {
             let length = length.max(1).div_ceil(paging::PAGE_SIZE) * paging::PAGE_SIZE;
             let end = task.heap_break.saturating_add(length);
             if length > MAX_ALLOCATION || end > user::USER_HEAP + user::USER_HEAP_SIZE {
-                u64::MAX
+                None
             } else {
                 let start = task.heap_break;
-                let mut virt = start;
-                while virt < end {
-                    let Some(frame) = frames::alloc_frame() else {
-                        break;
-                    };
-                    core::ptr::write_bytes(frame as *mut u8, 0, paging::PAGE_SIZE as usize);
-                    if paging::map_user_page_in(task.cr3, virt, frame, true).is_err() {
-                        frames::free_frame(frame);
-                        break;
-                    }
-                    virt += paging::PAGE_SIZE;
-                }
-                if virt != end {
-                    let mut undo = start;
-                    while undo < virt {
-                        if let Some(frame) = paging::unmap_page_in(task.cr3, undo) {
-                            frames::free_frame(frame);
-                        }
-                        undo += paging::PAGE_SIZE;
-                    }
-                    u64::MAX
-                } else {
-                    task.heap_break = end;
-                    start
-                }
+                task.heap_break = end;
+                Some((task.cr3, start, end))
             }
         }
     };
     if enabled {
         interrupts::enable();
     }
-    result
+    let Some((cr3, start, end)) = reservation else {
+        return u64::MAX;
+    };
+
+    // Map and zero one page at a time with interrupts enabled.  The heap
+    // break is already reserved, so a timer switch cannot hand this range to
+    // another allocation while the pages are being prepared.
+    let mut virt = start;
+    while virt < end {
+        let Some(frame) = frames::alloc_frame() else {
+            break;
+        };
+        unsafe {
+            core::ptr::write_bytes(frame as *mut u8, 0, paging::PAGE_SIZE as usize);
+        }
+        if paging::map_user_page_in(cr3, virt, frame, true).is_err() {
+            frames::free_frame(frame);
+            break;
+        }
+        virt += paging::PAGE_SIZE;
+    }
+
+    if virt == end {
+        return start;
+    }
+
+    let mut undo = start;
+    while undo < virt {
+        if let Some(frame) = paging::unmap_page_in(cr3, undo) {
+            frames::free_frame(frame);
+        }
+        undo += paging::PAGE_SIZE;
+    }
+    let enabled = interrupts::disable();
+    unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let task = &mut (*sched).tasks[current];
+        if task.cr3 == cr3 && task.heap_break == end {
+            task.heap_break = start;
+        }
+    }
+    if enabled {
+        interrupts::enable();
+    }
+    u64::MAX
 }
 
 /// Block the current task until `ticks` timer interrupts have elapsed.

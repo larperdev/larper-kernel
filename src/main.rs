@@ -13,6 +13,7 @@ mod arch;
 mod console;
 mod desktop;
 mod drivers;
+mod engine_service;
 mod hello;
 mod hello_cpp;
 mod input;
@@ -79,10 +80,10 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     memory::frames::init(&boot_info);
     memory::heap::init();
     let _ = acpi::init(&boot_info);
-    if let Some((start, end)) = boot_info
+    let nnue_module = boot_info
         .module("nnue")
-        .or_else(|| boot_info.first_module())
-    {
+        .or_else(|| boot_info.first_module());
+    if let Some((start, end)) = nnue_module {
         syscall::set_nnue_module(start, end);
         println!(
             "nnue: module at {:#x}..{:#x} ({} MiB)",
@@ -167,6 +168,9 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     }
 
     sched::start();
+    if nnue_module.is_some() {
+        engine_service::start();
+    }
     println!("boot: launching userspace desktop");
     if !desktop::run() {
         println!("boot: desktop failed; falling back to kernel shell");

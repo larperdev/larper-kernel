@@ -51,7 +51,11 @@ fn main() {
     println!("cargo:rerun-if-changed=third_party/stockfish/src/attacks.cpp");
     println!("cargo:rerun-if-changed=src/minicpp.cpp");
     println!("cargo:rerun-if-changed=src/stockfish_search.cpp");
+    println!("cargo:rerun-if-changed=src/stockfish_engine.cpp");
+    println!("cargo:rerun-if-changed=src/sf_bench.h");
     println!("cargo:rerun-if-changed=src/sf_port.cpp");
+    println!("cargo:rerun-if-changed=src/sf_position_port.cpp");
+    println!("cargo:rerun-if-changed=src/sf_network_port.cpp");
     println!("cargo:rerun-if-changed=third_party/stockfish/src");
     println!("cargo:rerun-if-changed=src/hello_cpp.cpp");
     println!("cargo:rerun-if-changed=src/cpp_compat.h");
@@ -295,6 +299,7 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
         ("src/sf_position_port.cpp", "sfs_position_port.o"),
         ("src/sf_port.cpp", "sfs_port.o"),
         ("src/stockfish_search.cpp", "sfs_main.o"),
+        ("src/stockfish_engine.cpp", "sfe_main.o"),
     ];
     for (source, object) in sources {
         let status = Command::new("g++")
@@ -335,8 +340,35 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
             panic!("Stockfish search compilation failed for {source}");
         }
     }
-    let status = Command::new("ld")
-        .args([
+
+    let common_objects = [
+        "crt0.o",
+        "minic.o",
+        "minicpp.o",
+        "sfs_position.o",
+        "sfs_movegen.o",
+        "sfs_bitboard.o",
+        "sfs_attacks.o",
+        "sfs_search.o",
+        "sfs_movepick.o",
+        "sfs_tt.o",
+        "sfs_timeman.o",
+        "sfs_score.o",
+        "sfs_nnue_accumulator.o",
+        "sfs_full_threats.o",
+        "sfs_k32h3.o",
+        "sfs_pp_3wide.o",
+        "sfs_network_port.o",
+        "sfs_position_port.o",
+        "sfs_port.o",
+    ];
+
+    for (output, main_object) in [
+        ("stockfish_search.elf", "sfs_main.o"),
+        ("stockfish_engine.elf", "sfe_main.o"),
+    ] {
+        let mut command = Command::new("ld");
+        command.args([
             "-m",
             "elf_x86_64",
             "-T",
@@ -347,42 +379,18 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
             "max-page-size=0x1000",
             "--gc-sections",
             "-o",
-            out.join("stockfish_search.elf")
-                .to_str()
-                .expect("OUT_DIR path"),
-            out.join("crt0.o").to_str().expect("OUT_DIR path"),
-            out.join("minic.o").to_str().expect("OUT_DIR path"),
-            out.join("minicpp.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_position.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_movegen.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_bitboard.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_attacks.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_search.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_movepick.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_tt.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_timeman.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_score.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_nnue_accumulator.o")
-                .to_str()
-                .expect("OUT_DIR path"),
-            out.join("sfs_full_threats.o")
-                .to_str()
-                .expect("OUT_DIR path"),
-            out.join("sfs_k32h3.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_pp_3wide.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_network_port.o")
-                .to_str()
-                .expect("OUT_DIR path"),
-            out.join("sfs_position_port.o")
-                .to_str()
-                .expect("OUT_DIR path"),
-            out.join("sfs_port.o").to_str().expect("OUT_DIR path"),
-            out.join("sfs_main.o").to_str().expect("OUT_DIR path"),
-        ])
-        .status()
-        .expect("failed to link the Stockfish search port");
-    if !status.success() {
-        panic!("Stockfish search link failed");
+        ]);
+        command.arg(out.join(output));
+        for object in common_objects {
+            command.arg(out.join(object));
+        }
+        command.arg(out.join(main_object));
+        let status = command
+            .status()
+            .expect("failed to link the Stockfish search port");
+        if !status.success() {
+            panic!("Stockfish search link failed for {output}");
+        }
     }
 }
 

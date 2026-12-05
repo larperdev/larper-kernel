@@ -340,7 +340,7 @@ impl Position {
                 let piece = self.board[Self::square(nf, nr) as usize];
                 if piece != EMPTY {
                     if Self::color(piece) == by {
-                        let kind = Self::kind(piece);
+                        let kind = Position::kind(piece);
                         if kind == QUEEN || (diagonal && kind == BISHOP) || (!diagonal && kind == ROOK)
                         {
                             return true;
@@ -578,6 +578,8 @@ pub struct ChessGame {
     last_to: i8,
     status: [u8; 48],
     status_len: usize,
+    note: [u8; 48],
+    note_len: usize,
     game_over: bool,
     nodes: u32,
     node_limit: u32,
@@ -597,6 +599,8 @@ impl ChessGame {
             last_to: -1,
             status: [0; 48],
             status_len: 0,
+            note: [0; 48],
+            note_len: 0,
             game_over: false,
             nodes: 0,
             node_limit: 10_000,
@@ -611,7 +615,196 @@ impl ChessGame {
     }
 
     pub fn status(&self) -> &[u8] {
-        &self.status[..self.status_len]
+        if self.note_len > 0 {
+            &self.note[..self.note_len]
+        } else {
+            &self.status[..self.status_len]
+        }
+    }
+
+    pub fn set_note(&mut self, text: &[u8]) {
+        let length = text.len().min(self.note.len());
+        self.note[..length].copy_from_slice(&text[..length]);
+        self.note_len = length;
+    }
+
+    pub fn clear_note(&mut self) {
+        self.note_len = 0;
+    }
+
+    pub fn side(&self) -> u8 {
+        self.position.side
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.game_over
+    }
+
+    pub fn search_depth(&self) -> u8 {
+        match self.level {
+            1 => 1,
+            2 => 2,
+            3 => 4,
+            4 => 5,
+            5 => 6,
+            6 => 7,
+            7 => 9,
+            _ => 11,
+        }
+    }
+
+    /// Render the current position as FEN into `out`, returning the length.
+    pub fn fen(&self, out: &mut [u8]) -> usize {
+        let mut length = 0;
+        for rank in 0..8 {
+            let mut empty = 0;
+            for file in 0..8 {
+                let piece = self.position.board[rank * 8 + file];
+                if piece == EMPTY {
+                    empty += 1;
+                    continue;
+                }
+                if empty > 0 {
+                    Self::put(out, &mut length, b'0' + empty);
+                    empty = 0;
+                }
+                let kind = Position::kind(piece);
+                let letter = match kind {
+                    PAWN => b'p',
+                    KNIGHT => b'n',
+                    BISHOP => b'b',
+                    ROOK => b'r',
+                    QUEEN => b'q',
+                    _ => b'k',
+                };
+                let letter = if Position::color(piece) == WHITE {
+                    letter.to_ascii_uppercase()
+                } else {
+                    letter
+                };
+                Self::put(out, &mut length, letter);
+            }
+            if empty > 0 {
+                Self::put(out, &mut length, b'0' + empty);
+            }
+            if rank < 7 {
+                Self::put(out, &mut length, b'/');
+            }
+        }
+        Self::put(out, &mut length, b' ');
+        Self::put(
+            out,
+            &mut length,
+            if self.position.side == WHITE {
+                b'w'
+            } else {
+                b'b'
+            },
+        );
+        Self::put(out, &mut length, b' ');
+        let mut rights = 0;
+        for (bit, letter) in [(1u8, b'K'), (2, b'Q'), (4, b'k'), (8, b'q')] {
+            if self.position.castling & bit != 0 {
+                Self::put(out, &mut length, letter);
+                rights += 1;
+            }
+        }
+        if rights == 0 {
+            Self::put(out, &mut length, b'-');
+        }
+        Self::put(out, &mut length, b' ');
+        if self.position.ep < 0 {
+            Self::put(out, &mut length, b'-');
+        } else {
+            let square = self.position.ep as u8;
+            Self::put(out, &mut length, b'a' + (square & 7));
+            Self::put(out, &mut length, b'8' - (square >> 3));
+        }
+        Self::put(out, &mut length, b' ');
+        Self::put_number(out, &mut length, self.position.halfmove as u32);
+        Self::put(out, &mut length, b' ');
+        Self::put_number(out, &mut length, self.position.fullmove as u32);
+        length
+    }
+
+    fn put(out: &mut [u8], length: &mut usize, byte: u8) {
+        if *length < out.len() {
+            out[*length] = byte;
+            *length += 1;
+        }
+    }
+
+    fn put_number(out: &mut [u8], length: &mut usize, mut value: u32) {
+        let mut digits = [0u8; 10];
+        let mut count = 0;
+        if value == 0 {
+            Self::put(out, length, b'0');
+            return;
+        }
+        while value > 0 && count < digits.len() {
+            digits[count] = b'0' + (value % 10) as u8;
+            value /= 10;
+            count += 1;
+        }
+        while count > 0 {
+            count -= 1;
+            Self::put(out, length, digits[count]);
+        }
+    }
+
+    /// Apply a UCI move such as `e2e4` or `e7e8q`.  Returns true if it was
+    /// legal in the current position.
+    pub fn apply_uci(&mut self, text: &[u8]) -> bool {
+        if text.len() < 4 {
+            return false;
+        }
+        let Some(from) = Self::parse_square(text[0], text[1]) else {
+            return false;
+        };
+        let Some(to) = Self::parse_square(text[2], text[3]) else {
+            return false;
+        };
+        let promo = if text.len() >= 5 {
+            match text[4].to_ascii_lowercase() {
+                b'n' => KNIGHT,
+                b'b' => BISHOP,
+                b'r' => ROOK,
+                b'q' => QUEEN,
+                _ => return false,
+            }
+        } else {
+            0
+        };
+        let mut moves = [Move::empty(); 128];
+        let count = self.position.legal_moves(&mut moves);
+        for index in 0..count {
+            let mv = moves[index];
+            if mv.from != from || mv.to != to {
+                continue;
+            }
+            if promo == 0 {
+                if mv.promo != 0 && mv.promo != QUEEN {
+                    continue;
+                }
+            } else if mv.promo != promo {
+                continue;
+            }
+            self.position = self.position.apply(&mv);
+            self.last_from = mv.from as i8;
+            self.last_to = mv.to as i8;
+            self.selected = -1;
+            self.target_count = 0;
+            self.update_status();
+            return true;
+        }
+        false
+    }
+
+    fn parse_square(file: u8, rank: u8) -> Option<u8> {
+        if !(b'a'..=b'h').contains(&file) || !(b'1'..=b'8').contains(&rank) {
+            return None;
+        }
+        Some((b'8' - rank) * 8 + (file - b'a'))
     }
 
     pub fn reset(&mut self) {
@@ -621,6 +814,7 @@ impl ChessGame {
         self.last_from = -1;
         self.last_to = -1;
         self.game_over = false;
+        self.note_len = 0;
         self.update_status();
     }
 
@@ -696,9 +890,6 @@ impl ChessGame {
                     self.selected = -1;
                     self.target_count = 0;
                     self.update_status();
-                    if !self.game_over && self.position.side == BLACK {
-                        self.engine_move();
-                    }
                     return true;
                 }
             }
@@ -721,6 +912,11 @@ impl ChessGame {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1);
         ((self.rng >> 33) as usize) % limit.max(1)
+    }
+
+    /// Let the built-in engine play the current side to move.
+    pub fn engine_play(&mut self) {
+        self.engine_move();
     }
 
     fn engine_move(&mut self) {

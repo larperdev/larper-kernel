@@ -4,9 +4,11 @@ use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
 use crate::drivers::{ahci, ata, block, fat32, pci, vga, xhci};
+use crate::engine_service;
 use crate::hello;
 use crate::hello_cpp;
 use crate::input;
+use crate::ipc;
 use crate::ipc_app;
 use crate::ipc_demo;
 use crate::job;
@@ -74,6 +76,8 @@ const COMMANDS: &[&str] = &[
     "ipc",
     "stockfish",
     "sfsearch",
+    "sfserve",
+    "sfprobe",
     "ring3",
     "user",
     "history",
@@ -401,6 +405,12 @@ fn execute(command: &str, history: &History) {
         }
         "sfsearch" => {
             stockfish_search::run();
+        }
+        "sfserve" => {
+            engine_service::start();
+        }
+        "sfprobe" => {
+            sf_probe();
         }
         "stockfish" => {
             stockfish::run();
@@ -1050,6 +1060,40 @@ fn fat_cat(path: &str) {
     }
 }
 
+fn sf_probe() {
+    let Some(channel) = ipc::lookup(b"engine") else {
+        println!("engine: service not running");
+        return;
+    };
+    println!("engine: channel {}; sending search", channel);
+    let Some(reply_channel) = ipc::create(sched::current_id()) else {
+        println!("engine: no reply channel");
+        return;
+    };
+    let request = alloc::format!(
+        "search {} 9 6 rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        reply_channel
+    );
+    if ipc::send(channel, request.as_bytes()).is_err() {
+        println!("engine: send failed");
+        ipc::close(reply_channel, sched::current_id());
+        return;
+    }
+    let mut reply = [0u8; 256];
+    let start = pit::ticks();
+    while pit::ticks().saturating_sub(start) < 3000 {
+        if let Ok(length) = ipc::receive(reply_channel, &mut reply) {
+            let text = core::str::from_utf8(&reply[..length]).unwrap_or("<binary>");
+            println!("engine: {}", text);
+            ipc::close(reply_channel, sched::current_id());
+            return;
+        }
+        sched::sleep_ticks(1);
+    }
+    ipc::close(reply_channel, sched::current_id());
+    println!("engine: probe timed out");
+}
+
 fn help() {
     println!("commands:");
     println!("  help              show this help");
@@ -1106,6 +1150,8 @@ fn help() {
     println!("  ipc               run the C IPC client against echo");
     println!("  stockfish         run the Stockfish core perft demo");
     println!("  sfsearch          run the single-thread Stockfish 17 search core");
+    println!("  sfserve           start the persistent Stockfish engine service");
+    println!("  sfprobe           send a search to the engine service and wait");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

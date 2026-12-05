@@ -14,6 +14,7 @@ typedef __builtin_va_list va_list;
 #define SYS_CHANNEL_CLOSE 18
 #define SYS_SERVICE_REGISTER 19
 #define SYS_SERVICE_LOOKUP 20
+#define SYS_DEBUG_WRITE 24
 #define SYS_YIELD 8
 
 static inline long syscall1(long number, long a) {
@@ -130,6 +131,10 @@ long service_lookup(const char *name) {
     return syscall3(SYS_SERVICE_LOOKUP, (long)name, (long)strlen(name), 0);
 }
 
+long debug_write(const char *buffer, size_t length) {
+    return syscall3(SYS_DEBUG_WRITE, (long)buffer, (long)length, 0);
+}
+
 void task_yield(void) {
     syscall1(SYS_YIELD, 0);
 }
@@ -147,7 +152,7 @@ static size_t heap_size;
 
 void *malloc(size_t size) {
     if (!heap_base) {
-        heap_size = 256 * 1024 * 1024;
+        heap_size = 192 * 1024 * 1024;
         heap_base = mmap(heap_size);
         if (!heap_base) {
             heap_size = 1024 * 1024;

@@ -33,6 +33,7 @@ const SYS_SERVICE_LOOKUP: u64 = 20;
 const SYS_SYSINFO: u64 = 21;
 const SYS_TASKS: u64 = 22;
 const SYS_MODULE_MAP: u64 = 23;
+const SYS_DEBUG_WRITE: u64 = 24;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
@@ -150,6 +151,7 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_SYSINFO => sys_sysinfo(frame.rdi),
         SYS_TASKS => sys_tasks(frame.rdi, frame.rsi as usize),
         SYS_MODULE_MAP => sys_module_map(frame.rdi),
+        SYS_DEBUG_WRITE => sys_debug_write(frame.rdi, frame.rsi as usize),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -169,25 +171,24 @@ pub fn dispatch(frame: *mut InterruptFrame) {
     };
 }
 
+fn user_region(pointer: u64, length: usize) -> bool {
+    let Some(end) = pointer.checked_add(length as u64) else {
+        return false;
+    };
+    let code = pointer >= user::USER_CODE && end <= user::USER_CODE + user::USER_SIZE;
+    let heap = pointer >= user::USER_HEAP && end <= user::USER_HEAP + user::USER_HEAP_SIZE;
+    code || heap
+}
+
 fn user_range(pointer: u64, length: usize) -> Option<&'static [u8]> {
-    if length > 4096
-        || pointer < user::USER_CODE
-        || pointer
-            .checked_add(length as u64)
-            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
-    {
+    if length > 4096 || !user_region(pointer, length) {
         return None;
     }
     Some(unsafe { slice::from_raw_parts(pointer as *const u8, length) })
 }
 
 fn user_range_mut(pointer: u64, length: usize) -> Option<&'static mut [u8]> {
-    if length > 4096
-        || pointer < user::USER_CODE
-        || pointer
-            .checked_add(length as u64)
-            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
-    {
+    if length > 4096 || !user_region(pointer, length) {
         return None;
     }
     Some(unsafe { slice::from_raw_parts_mut(pointer as *mut u8, length) })
@@ -437,6 +438,14 @@ fn sys_mouse(pointer: u64) -> u64 {
     0
 }
 
+fn sys_debug_write(pointer: u64, length: usize) -> u64 {
+    let Some(bytes) = user_range(pointer, length) else {
+        return u64::MAX;
+    };
+    crate::drivers::serial::emergency_write_bytes(bytes);
+    length as u64
+}
+
 fn sys_write(pointer: u64, length: usize) -> u64 {
     let Some(bytes) = user_range(pointer, length) else {
         return u64::MAX;
@@ -455,14 +464,9 @@ fn sys_read_file(path_pointer: u64, path_length: usize, buffer: u64, capacity: u
     let Ok(path) = core::str::from_utf8(path_bytes) else {
         return u64::MAX;
     };
-    if buffer < user::USER_CODE
-        || buffer
-            .checked_add(capacity as u64)
-            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
-    {
+    let Some(destination) = user_range_mut(buffer, capacity) else {
         return u64::MAX;
-    }
-    let destination = unsafe { slice::from_raw_parts_mut(buffer as *mut u8, capacity) };
+    };
     match ramfs::read(path, destination) {
         Some(length) => length as u64,
         None => u64::MAX,

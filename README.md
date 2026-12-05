@@ -62,6 +62,10 @@ graphical environment.
   network (142 MiB) without copying the file
 - FEN parser, legal-move application, and the standard 51-position Stockfish
   bench; depth 6 reproduces upstream exactly (59,450 nodes, all bestmoves)
+- Persistent Stockfish engine service in its own ring-3 process, discovered
+  over the IPC service registry; the desktop chess app plays against real
+  Stockfish NNUE when the NNUE module is present and falls back to the native
+  engine otherwise
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -152,6 +156,9 @@ The first screen is the userspace environment.  Type into the terminal:
 | `echo <text>` | append text to the terminal log |
 | `start` | open the Start menu |
 | `chess` | open the windowed chess app |
+| `sfmove <uci>` | play a move and let Stockfish reply |
+| `engine` | connect to the Stockfish service and report status |
+| `sfgo` | run a start-position Stockfish probe search |
 | `btop` | open the live system dashboard |
 | `about` | open the floating About window |
 | `clear` | clear the terminal log |
@@ -183,14 +190,18 @@ window server.
 ![larper chess](docs/chess.png)
 
 Open **Chess** from the desktop icon, the Start menu, or the terminal command
-`chess`.  Click a piece, then a highlighted destination square.  The native
-engine replies immediately.  **New** resets the position; **Level** cycles
-through 1-8 (random, greedy, then depth-limited alpha-beta); `Esc` closes the
-window.  The pieces and board are original Larper assets.
+`chess`.  Click a piece, then a highlighted destination square.  **New**
+resets the position; **Level** cycles through 1-8, which map to Stockfish
+search depths when the engine service is available.  `Esc` closes the window.
+The pieces and board are original Larper assets.
 
-The engine is not Stockfish.  A real Stockfish port needs a C++17 runtime,
-threads, POSIX file access, and NNUE weights; that remains a separate runtime
-port.  The chess UI and engine boundary are in place for it.
+When booted with the NNUE module (`boot/grub-nnue.cfg`, 132 MiB), the kernel
+starts a persistent Stockfish service in its own ring-3 process.  The chess
+window sends the current FEN over IPC and applies the returned best move, so
+the player is facing real Stockfish NNUE.  If the service or module is absent,
+the window falls back to the built-in alpha-beta engine.  `sfmove e2e4` in the
+terminal exercises the same path without the mouse, and `sfgo` runs a
+start-position probe.
 
 ## Kernel shell fallback
 
@@ -304,10 +315,11 @@ scripts/             build, USB image, run, test
   in `job.rs`; when its scheduler task exits, the next shell poll frees its
   data frames and page tables.  There is no userland `fork`/`exec`, IPC, or
   window server yet, and only one background job is tracked at a time.
-- The chess engine is an original depth-limited alpha-beta search with
-  material and piece-square evaluation.  It supports castling, en passant, and
-  queen promotion; underpromotion, repetition draws, and the fifty-move rule
-  are not implemented yet.  Stockfish is not linked.
+- The built-in chess fallback is an original depth-limited alpha-beta search
+  with material and piece-square evaluation.  It supports castling, en passant,
+  and queen promotion; underpromotion, repetition draws, and the fifty-move
+  rule are not implemented yet.  With the NNUE module, the window instead
+  talks to the Stockfish service over IPC.
 - User processes have an anonymous heap window at `0xFFFF_A000_0000_0000`.
   `SYS_MMAP` is a zeroing bump allocator; the whole window is reclaimed when
   the process address space is destroyed.  The demo C runtime uses it for its
@@ -316,15 +328,16 @@ scripts/             build, USB image, run, test
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
 - The Stockfish integration runs the real Stockfish 17 position, bitboard,
-  attack, move-generation, search core, and NNUE network.  The search port
-  uses a synchronous single-thread ThreadPool and minimal NUMA/options
-  interfaces; real time management, FEN/move input, UCI, and engine threads
-  are not connected yet.
+  attack, move-generation, search core, NNUE network, FEN parser, and a
+  persistent request/reply service.  The search port uses a synchronous
+  single-thread ThreadPool and minimal NUMA/options interfaces; UCI, clock
+  management, and engine threads on the APs are not connected yet.
 - The NNUE module must be passed by GRUB (`boot/grub-nnue.cfg`) and is mapped
-  into the search process read-only.  `sfsearch` currently runs the standard
-  51-position upstream bench at depth 6; it validates NNUE loading, FEN/move
-  parsing, search, and move choice.  UCI, adjustable time/depth limits, the
-  persistent engine service, and engine threads are next.
+  into the service process read-only.  The service channel carries requests;
+  each client supplies a private reply channel so it cannot consume its own
+  request.  `sfsearch` still runs the standard 51-position upstream bench at
+  depth 6; it validates NNUE loading, FEN/move parsing, search, and move
+  choice.  Time controls and AP search threads are next.
 - The vendored engine reports version `dev` and targets net
   `nn-cffaa7088d7d`; it follows current upstream master rather than the older
   Stockfish 17 release nets.
@@ -396,8 +409,8 @@ The portable-app path is native POSIX, not a Linux binary ABI:
    filesystem)
 6. SDL2 framebuffer/input backend and a window server
 7. Build SDK for recompiling C/C++ apps
-8. Stockfish search/threads/chrono and NNUE; movegen perft is done, but the
-   full engine and the 132 MiB net mapping are still pending
+8. Stockfish search/NNUE (done, including the persistent service); AP search
+   threads, clock management, and UCI are still pending
 
 The target is source portability with native performance: apps are recompiled
 against the Larper SDK, not run as unmodified Linux binaries.
@@ -450,6 +463,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Stockfish NNUE bench: with the 132 MiB module, `sfsearch` loads the net and
   runs the standard 51-position depth-6 bench; total `59450` nodes and all 51
   bestmoves match upstream Stockfish built from the same source and net
+- Persistent Stockfish service: the engine starts in its own ring-3 process,
+  registers the `engine` service, and answers probe searches; desktop `sfgo`
+  returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
+  produces a real Stockfish reply (`e7e5`) in the chess window
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

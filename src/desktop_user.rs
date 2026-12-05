@@ -18,6 +18,10 @@ const SYS_MOUSE: u64 = 7;
 const SYS_YIELD: u64 = 8;
 const SYS_SYSINFO: u64 = 21;
 const SYS_TASKS: u64 = 22;
+const SYS_CHANNEL_CREATE: u64 = 15;
+const SYS_CHANNEL_SEND: u64 = 16;
+const SYS_CHANNEL_RECV: u64 = 17;
+const SYS_SERVICE_LOOKUP: u64 = 20;
 
 const DESKTOP: u32 = 0x008080;
 const WINDOW: u32 = 0xC0C0C0;
@@ -537,6 +541,32 @@ struct ChessWindow {
     game: ChessGame,
 }
 
+struct EngineLink {
+    channel: i64,
+    reply: i64,
+    thinking: bool,
+    probe: bool,
+    pending: u32,
+    next_id: u32,
+    last_lookup: u64,
+    started: u64,
+}
+
+impl EngineLink {
+    const fn new() -> Self {
+        Self {
+            channel: -1,
+            reply: -1,
+            thinking: false,
+            probe: false,
+            pending: 0,
+            next_id: 0,
+            last_lookup: 0,
+            started: 0,
+        }
+    }
+}
+
 struct Menu {
     visible: bool,
     x: usize,
@@ -552,6 +582,7 @@ struct Desktop {
     terminal: TerminalWindow,
     about: About,
     chess: ChessWindow,
+    engine: EngineLink,
     menu: Menu,
     btop: bool,
     btop_last_update: u64,
@@ -602,6 +633,7 @@ impl Desktop {
                 grab_y: 0,
                 game: ChessGame::new(),
             },
+            engine: EngineLink::new(),
             menu: Menu {
                 visible: false,
                 x: 4,
@@ -688,6 +720,8 @@ impl Desktop {
                 );
             }
 
+            self.poll_engine(ticks);
+
             unsafe {
                 syscall(SYS_YIELD, 0, 0, 0);
             }
@@ -763,6 +797,7 @@ impl Desktop {
     fn execute_line(&mut self, line: &[u8]) {
         if line == b"help" {
             self.log.push(b"help  echo  start  chess  btop  about  clear  exit");
+            self.log.push(b"engine  sfgo  sfmove e2e4  (Stockfish)");
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
@@ -775,6 +810,12 @@ impl Desktop {
             self.open_btop();
         } else if line == b"start" {
             self.open_menu();
+        } else if line == b"engine" {
+            self.engine_status();
+        } else if line == b"sfgo" {
+            self.engine_probe();
+        } else if let Some(text) = line.strip_prefix(b"sfmove ") {
+            self.terminal_move(text);
         } else if let Some(text) = line.strip_prefix(b"echo ") {
             self.log.push(text);
         } else if !line.is_empty() {
@@ -1142,6 +1183,10 @@ impl Desktop {
         let (nx, ny, nw, nh) = NEW_BUTTON;
         if inside(local_x, local_y, nx, ny, nw, nh) {
             self.chess.game.reset();
+            self.chess.game.clear_note();
+            self.engine.thinking = false;
+            self.engine.probe = false;
+            self.engine.pending = 0;
             self.redraw_chess();
             return;
         }
@@ -1160,8 +1205,302 @@ impl Desktop {
             let row = (local_y - BOARD_Y) / SQUARE;
             let square = (row * 8 + column) as u8;
             if self.chess.game.click(square) {
+                self.after_chess_move();
                 self.redraw_chess();
             }
+        }
+    }
+
+    fn engine_lookup(&mut self) -> bool {
+        if self.engine.channel >= 0 {
+            return true;
+        }
+        let channel = unsafe {
+            syscall(
+                SYS_SERVICE_LOOKUP,
+                b"engine".as_ptr() as u64,
+                6,
+                0,
+            )
+        };
+        if channel == u64::MAX {
+            false
+        } else {
+            self.engine.channel = channel as i64;
+            true
+        }
+    }
+
+    fn engine_send(&mut self, message: &[u8]) -> bool {
+        if !self.engine_lookup() {
+            return false;
+        }
+        let result = unsafe {
+            syscall(
+                SYS_CHANNEL_SEND,
+                self.engine.channel as u64,
+                message.as_ptr() as u64,
+                message.len() as u64,
+            )
+        };
+        if result == u64::MAX {
+            self.engine.channel = -1;
+            self.engine.thinking = false;
+            self.engine.probe = false;
+            self.engine.pending = 0;
+            false
+        } else {
+            true
+        }
+    }
+
+    fn engine_reply_channel(&mut self) -> bool {
+        if self.engine.reply >= 0 {
+            return true;
+        }
+        let channel = unsafe { syscall(SYS_CHANNEL_CREATE, 0, 0, 0) };
+        if channel == u64::MAX {
+            return false;
+        }
+        self.engine.reply = channel as i64;
+        true
+    }
+
+    fn engine_search(&mut self, id: u32, depth: u8, fen: &[u8]) -> bool {
+        if !self.engine_reply_channel() {
+            return false;
+        }
+        let mut message = [0u8; 192];
+        let mut length = 0;
+        push_bytes(&mut message, &mut length, b"search ");
+        push_number(&mut message, &mut length, self.engine.reply as u64);
+        push_bytes(&mut message, &mut length, b" ");
+        push_number(&mut message, &mut length, id as u64);
+        push_bytes(&mut message, &mut length, b" ");
+        push_number(&mut message, &mut length, depth as u64);
+        push_bytes(&mut message, &mut length, b" ");
+        push_bytes(&mut message, &mut length, fen);
+        self.engine_send(&message[..length])
+    }
+
+    fn engine_status(&mut self) {
+        if self.engine_lookup() {
+            self.log.push(b"engine: Stockfish service connected");
+        } else {
+            self.log.push(b"engine: service not running");
+        }
+    }
+
+    fn engine_probe(&mut self) {
+        if self.engine.thinking {
+            self.log.push(b"engine: busy");
+            return;
+        }
+        if !self.engine_lookup() {
+            self.log.push(b"engine: service not running");
+            return;
+        }
+        const START_FEN: &[u8] =
+            b"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        if self.engine_search(0, 6, START_FEN) {
+            self.engine.thinking = true;
+            self.engine.probe = true;
+            self.engine.pending = 0;
+            self.engine.started = unsafe { syscall(SYS_TICKS, 0, 0, 0) };
+            self.log.push(b"engine: probe search sent");
+        } else {
+            self.log.push(b"engine: send failed");
+        }
+    }
+
+    fn request_engine_move(&mut self) -> bool {
+        let depth = self.chess.game.search_depth();
+        let mut fen = [0u8; 96];
+        let length = self.chess.game.fen(&mut fen);
+        self.engine.next_id = self.engine.next_id.wrapping_add(1).max(1);
+        let id = self.engine.next_id;
+        if !self.engine_search(id, depth, &fen[..length]) {
+            return false;
+        }
+        self.engine.thinking = true;
+        self.engine.probe = false;
+        self.engine.pending = id;
+        self.engine.started = unsafe { syscall(SYS_TICKS, 0, 0, 0) };
+        let mut note = [0u8; 48];
+        let mut note_length = 0;
+        push_bytes(&mut note, &mut note_length, b"Stockfish depth ");
+        push_number(&mut note, &mut note_length, depth as u64);
+        self.chess.game.set_note(&note[..note_length]);
+        true
+    }
+
+    fn after_chess_move(&mut self) {
+        if self.chess.game.side() != chess_ui::BLACK || self.chess.game.is_over() {
+            return;
+        }
+        if self.request_engine_move() {
+            return;
+        }
+        self.chess.game.clear_note();
+        self.chess.game.engine_play();
+    }
+
+    fn terminal_move(&mut self, text: &[u8]) {
+        if self.chess.game.apply_uci(text) {
+            self.log.push(b"chess: move played");
+            self.after_chess_move();
+            if self.chess.visible {
+                self.redraw_chess();
+            }
+        } else {
+            self.log.push(b"chess: illegal move");
+        }
+    }
+
+    fn poll_engine(&mut self, ticks: u64) {
+        if self.engine.channel < 0 {
+            if ticks.saturating_sub(self.engine.last_lookup) >= 100 {
+                self.engine.last_lookup = ticks;
+                if self.engine_lookup() {
+                    self.log.push(b"engine: Stockfish service connected");
+                    if !self.btop
+                        && !self.about.visible
+                        && !self.chess.visible
+                        && !self.menu.visible
+                    {
+                        self.redraw_terminal();
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.engine.thinking && ticks.saturating_sub(self.engine.started) > 60_000 {
+            self.engine.thinking = false;
+            self.engine.pending = 0;
+            let probe = self.engine.probe;
+            self.engine.probe = false;
+            self.chess.game.clear_note();
+            if probe {
+                self.log.push(b"engine: probe timed out");
+            } else {
+                self.log.push(b"engine: timeout; built-in move");
+                if self.chess.game.side() == chess_ui::BLACK && !self.chess.game.is_over() {
+                    self.chess.game.engine_play();
+                }
+                if self.chess.visible {
+                    self.redraw_chess();
+                }
+            }
+        }
+
+        if self.engine.reply < 0 {
+            return;
+        }
+        let mut reply = [0u8; 192];
+        let length = unsafe {
+            syscall(
+                SYS_CHANNEL_RECV,
+                self.engine.reply as u64,
+                reply.as_mut_ptr() as u64,
+                reply.len() as u64,
+            )
+        };
+        if length == u64::MAX {
+            return;
+        }
+        self.handle_engine_reply(&reply[..length as usize]);
+    }
+
+    fn log_engine_move(&mut self, move_text: &[u8], nodes: Option<&[u8]>) {
+        let mut line = [0u8; 64];
+        let mut length = 0;
+        push_bytes(&mut line, &mut length, b"engine: ");
+        push_bytes(&mut line, &mut length, move_text);
+        if let Some(nodes) = nodes {
+            push_bytes(&mut line, &mut length, b" nodes ");
+            push_bytes(&mut line, &mut length, nodes);
+        }
+        self.log.push(&line[..length]);
+    }
+
+    fn handle_engine_reply(&mut self, reply: &[u8]) {
+        let mut index = 0;
+        let Some(kind) = next_token(reply, &mut index) else {
+            return;
+        };
+        if kind == b"pong" {
+            self.engine.thinking = false;
+            self.log.push(b"engine: pong");
+            return;
+        }
+        let Some(id_text) = next_token(reply, &mut index) else {
+            return;
+        };
+        let id = parse_decimal(id_text);
+
+        if kind == b"bestmove" {
+            let Some(move_text) = next_token(reply, &mut index) else {
+                return;
+            };
+            let mut nodes = None;
+            while let Some(token) = next_token(reply, &mut index) {
+                if token == b"nodes" {
+                    nodes = next_token(reply, &mut index);
+                    break;
+                }
+            }
+
+            if id == 0 {
+                if !self.engine.probe {
+                    return;
+                }
+                self.engine.probe = false;
+                self.engine.thinking = false;
+                self.log_engine_move(move_text, nodes);
+                if !self.btop
+                    && !self.about.visible
+                    && !self.chess.visible
+                    && !self.menu.visible
+                {
+                    self.redraw_terminal();
+                }
+                return;
+            }
+
+            if id != self.engine.pending {
+                return;
+            }
+            self.engine.pending = 0;
+            self.engine.thinking = false;
+            self.chess.game.clear_note();
+            let applied =
+                self.chess.game.side() == chess_ui::BLACK && self.chess.game.apply_uci(move_text);
+            if applied {
+                self.log_engine_move(move_text, nodes);
+            } else if self.chess.game.side() == chess_ui::BLACK && !self.chess.game.is_over() {
+                self.chess.game.engine_play();
+            }
+            if self.chess.visible {
+                self.redraw_chess();
+            }
+        } else if kind == b"error" {
+            if id == self.engine.pending {
+                self.engine.pending = 0;
+                self.engine.thinking = false;
+                self.chess.game.clear_note();
+                if self.chess.game.side() == chess_ui::BLACK && !self.chess.game.is_over() {
+                    self.chess.game.engine_play();
+                }
+                if self.chess.visible {
+                    self.redraw_chess();
+                }
+            }
+            if id == 0 && self.engine.probe {
+                self.engine.probe = false;
+                self.engine.thinking = false;
+            }
+            self.log.push(b"engine: request error");
         }
     }
 
@@ -1830,6 +2169,58 @@ fn task_state(state: u32) -> &'static [u8] {
         2 => b"blocked",
         _ => b"other",
     }
+}
+
+fn push_bytes(buffer: &mut [u8], length: &mut usize, bytes: &[u8]) {
+    for &byte in bytes {
+        if *length < buffer.len() {
+            buffer[*length] = byte;
+            *length += 1;
+        }
+    }
+}
+
+fn push_number(buffer: &mut [u8], length: &mut usize, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut count = 0;
+    if value == 0 {
+        push_bytes(buffer, length, b"0");
+        return;
+    }
+    while value > 0 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count > 0 {
+        count -= 1;
+        push_bytes(buffer, length, &digits[count..count + 1]);
+    }
+}
+
+fn next_token<'a>(text: &'a [u8], index: &mut usize) -> Option<&'a [u8]> {
+    while *index < text.len() && text[*index] == b' ' {
+        *index += 1;
+    }
+    if *index >= text.len() {
+        return None;
+    }
+    let start = *index;
+    while *index < text.len() && text[*index] != b' ' {
+        *index += 1;
+    }
+    Some(&text[start..*index])
+}
+
+fn parse_decimal(text: &[u8]) -> u32 {
+    let mut value = 0u32;
+    for &byte in text {
+        if !byte.is_ascii_digit() {
+            return 0;
+        }
+        value = value.saturating_mul(10).saturating_add((byte - b'0') as u32);
+    }
+    value
 }
 
 fn format_number<'a>(mut value: u64, buffer: &'a mut [u8; 20]) -> &'a [u8] {

@@ -248,6 +248,75 @@ void ThreadPool::wait_on_thread(usize threadId) {
         threads[threadId]->wait_for_search_finished();
 }
 
+Thread* ThreadPool::get_best_thread() const {
+    Thread* bestThread = threads.front().get();
+    Value   minScore   = VALUE_INFINITE;
+
+    std::vector<std::pair<Move, i64>> votes;
+    auto vote = [&](Move move, i64 weight) {
+        for (auto& entry : votes) {
+            if (entry.first == move) {
+                entry.second += weight;
+                return;
+            }
+        }
+        votes.emplace_back(move, weight);
+    };
+    auto vote_count = [&](Move move) {
+        for (auto&& entry : votes)
+            if (entry.first == move)
+                return entry.second;
+        return i64(0);
+    };
+
+    for (auto&& th : threads) {
+        if (!th->worker || th->worker->rootMoves.empty())
+            continue;
+        minScore = std::min(minScore, th->worker->rootMoves[0].score);
+    }
+
+    for (auto&& th : threads) {
+        if (!th->worker || th->worker->rootMoves.empty()
+            || th->worker->rootMoves[0].pv.empty())
+            continue;
+        vote(th->worker->rootMoves[0].pv[0],
+             th->worker->rootMoves[0].score - minScore + 14);
+    }
+
+    for (auto&& th : threads) {
+        if (!th->worker || th->worker->rootMoves.empty()
+            || th->worker->rootMoves[0].pv.empty())
+            continue;
+        const auto& bestThreadMove = bestThread->worker->rootMoves[0];
+        const auto& newThreadMove  = th->worker->rootMoves[0];
+        if (bestThreadMove.pv.empty())
+            continue;
+
+        const auto bestThreadMoveVote = vote_count(bestThreadMove.pv[0]);
+        const auto newThreadMoveVote  = vote_count(newThreadMove.pv[0]);
+
+        const bool bestThreadDecisive = bestThreadMove.score != -VALUE_INFINITE
+                                     && is_decisive(bestThreadMove.score)
+                                     && !bestThreadMove.is_inexact();
+        const bool newThreadDecisive = newThreadMove.score != -VALUE_INFINITE
+                                    && is_decisive(newThreadMove.score)
+                                    && !newThreadMove.is_inexact();
+
+        if (bestThreadDecisive) {
+            if (newThreadDecisive && std::abs(newThreadMove.score) > std::abs(bestThreadMove.score))
+                bestThread = th.get();
+        } else if (newThreadDecisive
+                   || (!is_loss(newThreadMove.score)
+                       && (newThreadMoveVote > bestThreadMoveVote
+                           || (newThreadMoveVote == bestThreadMoveVote
+                               && newThreadMove.pv.size() > bestThreadMove.pv.size())))) {
+            bestThread = th.get();
+        }
+    }
+
+    return bestThread;
+}
+
 Search::SearchManager* ThreadPool::main_manager() { return main_thread()->worker->main_manager(); }
 
 u64 ThreadPool::nodes_searched() const {

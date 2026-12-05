@@ -75,7 +75,7 @@ class ThreadPool {
     Thread*                main_thread() const { return threads.front().get(); }
     u64                    nodes_searched() const;
     u64                    tb_hits() const;
-    Thread*                get_best_thread() const { return main_thread(); }
+    Thread*                get_best_thread() const;
     void                   start_searching();
     void                   wait_for_search_finished() const;
 

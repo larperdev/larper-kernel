@@ -1,11 +1,11 @@
-//! FAT32 support for the first AHCI disk.
+//! FAT32 support for the selected block device (USB mass storage or AHCI).
 //!
 //! One volume is mounted lazily.  Both a bare FAT32 boot sector and a FAT32
 //! partition inside an MBR are accepted.  Only 512-byte sectors are supported;
 //! clusters are read sector by sector so large cluster sizes work as well.
 //! Reading, directory creation and 8.3 file creation/truncation are supported.
 
-use crate::drivers::ahci;
+use crate::drivers::block;
 use crate::sync::SpinLock;
 use crate::{console, println};
 
@@ -100,7 +100,7 @@ struct Found {
 static VOLUME: SpinLock<Option<Volume>> = SpinLock::new(None);
 
 fn read_lba(lba: u64, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
-    if ahci::read_sectors(lba, 1, buffer) {
+    if block::read_sectors(lba, 1, buffer) {
         Ok(())
     } else {
         Err(Error::Io)
@@ -108,7 +108,7 @@ fn read_lba(lba: u64, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
 }
 
 fn write_lba(lba: u64, buffer: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
-    if ahci::write_sectors(lba, 1, buffer) {
+    if block::write_sectors(lba, 1, buffer) {
         Ok(())
     } else {
         Err(Error::Io)
@@ -253,7 +253,7 @@ fn mounted() -> Result<Volume, Error> {
     if let Some(volume) = *cached {
         return Ok(volume);
     }
-    if ahci::probe().is_none() {
+    if block::info().is_none() {
         return Err(Error::NoDisk);
     }
     let mut boot = [0u8; SECTOR_SIZE];

@@ -1,7 +1,7 @@
 use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
-use crate::drivers::{ahci, ata, fat32, pci, vga};
+use crate::drivers::{ahci, ata, block, fat32, pci, vga, xhci};
 use crate::hello;
 use crate::hello_cpp;
 use crate::input;
@@ -40,6 +40,8 @@ const COMMANDS: &[&str] = &[
     "lspci",
     "disks",
     "ahci",
+    "usb",
+    "storage",
     "fat",
     "fatls",
     "fatcat",
@@ -413,6 +415,8 @@ fn execute(command: &str, history: &History) {
         "pci" | "lspci" => pci_info(),
         "disks" => disk_info(),
         "ahci" => ahci_info(),
+        "usb" => usb_info(),
+        "storage" => storage_info(),
         "fat" => fat_info(),
         "fatls" => fat_list(rest),
         "fatcat" => fat_cat(rest),
@@ -770,6 +774,39 @@ fn ahci_info() {
     }
 }
 
+fn usb_info() {
+    match xhci::probe() {
+        Some(info) => {
+            let model = core::str::from_utf8(&info.model).unwrap_or("?");
+            println!(
+                "usb: {} sectors ({} MiB), port {}, speed {}",
+                info.sectors,
+                info.sectors / 2048,
+                info.port,
+                info.speed
+            );
+            println!("model: {}", model.trim_end());
+        }
+        None => println!("usb: no xHCI mass-storage device found"),
+    }
+}
+
+fn storage_info() {
+    match block::info() {
+        Some(info) => {
+            let model = core::str::from_utf8(&info.model).unwrap_or("?");
+            println!(
+                "storage: {} backend, {} sectors ({} MiB)",
+                info.backend.name(),
+                info.sectors,
+                info.sectors / 2048
+            );
+            println!("model: {}", model.trim_end());
+        }
+        None => println!("storage: no block device found"),
+    }
+}
+
 fn fat_info() {
     match fat32::info() {
         Ok(info) => {
@@ -888,6 +925,8 @@ fn help() {
     println!("  pci / lspci       enumerate PCI devices");
     println!("  disks             probe ATA disks");
     println!("  ahci              probe the AHCI SATA controller");
+    println!("  usb               probe the xHCI USB storage device");
+    println!("  storage           show the selected persistent block device");
     println!("  fat               show the mounted FAT32 volume");
     println!("  fatls [path]      list a FAT32 directory");
     println!("  fatcat <path>     print a FAT32 file");

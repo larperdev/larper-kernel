@@ -74,6 +74,12 @@ graphical environment.
 - Volatile RAM filesystem used by the kernel shell and ring-3 init
 - PCI enumeration, CMOS RTC, legacy ATA PIO diagnostics, CPUID, and serial/VGA
   fallback consoles
+- Polled AHCI SATA and xHCI USB mass-storage drivers (BOT/SCSI) behind a block
+  selector that prefers USB and falls back to AHCI
+- FAT32 read/write on bare volumes and MBR partitions: LFN lookup, multi-cluster
+  files, directories, delete, FAT mirror updates, and FSInfo maintenance
+- `fattest` write/read/truncate self-test; QEMU persistence tests validated
+  with `fsck.fat` on both 512-byte and 4 KiB clusters
 - Automated in-kernel self-test via `make test`
 
 ## Requirements
@@ -196,6 +202,9 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `sched`, `schedtest` | scheduler statistics and multitasking self-test |
 | `uspawn` | start the background ring-3 worker process |
 | `mem`, `heap`, `pci`, `disks`, `hexdump`, `vm`, `cpu` | diagnostics |
+| `storage`, `ahci`, `usb` | selected block backend and controller probes |
+| `fat`, `fatls`, `fatcat`, `fatstat` | FAT32 volume and file inspection |
+| `fatwrite`, `fatmkdir`, `fatrm`, `fattest` | persistent writes and self-test |
 | `mouse` | dump the last raw PS/2 mouse packets |
 | `reboot`, `shutdown`, `halt` | power controls |
 
@@ -238,7 +247,7 @@ third_party/stockfish/  vendored Stockfish source (GPLv3)
   user_program.s    minimal test/init user program
   user_entry.s      ring-3 iret entry and kernel resume path
   console.rs        framebuffer + serial + VGA console
-  drivers/          framebuffer, PS/2 keyboard/mouse, ATA, PCI, RTC, serial, VGA
+  drivers/          block selection, AHCI, xHCI, FAT32, PS/2, PCI, RTC, video
   memory/           frames, heap, paging, 64 GiB identity extension
   arch/             GDT/TSS, IDT, PIC, PIT, keyboard, mouse, CPU
 boot/                normal and self-test GRUB configs
@@ -315,8 +324,19 @@ scripts/             build, USB image, run, test
   mouse packets intact, and buttons are passed separately from motion.
 - ATA probing is gated on a legacy PCI IDE function, so AHCI laptops do not
   touch undecoded ports.
-- ramfs is volatile.  There is no persistent filesystem, AHCI/NVMe driver, or
-  USB mass-storage driver in the OS yet.
+- FAT32 is the persistent filesystem.  It supports bare FAT32 volumes and MBR
+  partitions, 512-byte sectors, LFN lookup, multi-cluster read/write,
+  directory create/remove, FAT mirror updates, and FSInfo maintenance.
+  Creation uses 8.3 names; long-name creation, timestamps (entries are stamped
+  1980-01-01), GPT, exFAT, and journaling are not implemented.
+- Storage prefers a USB xHCI mass-storage device, then AHCI.  xHCI currently
+  handles directly attached bulk-only devices; hubs, EHCI, UAS, hotplug, and
+  interrupt-driven I/O are not implemented.  A failed USB transfer triggers
+  controller re-enumeration and one retry.
+- NVMe is not supported.  The target laptop's SATA controller is in RAID mode,
+  so the USB stick is the only persistent device on that machine.
+- ramfs remains the volatile scratch filesystem used by the demos; the `fat*`
+  command family uses the selected persistent block device.
 - The Start button and About window are original Larper UI; no Windows logo is
   copied or embedded.
 - The self-test covers CPU tables, allocators, ramfs, paging, RTC, PCI, ATA,
@@ -332,7 +352,8 @@ scripts/             build, USB image, run, test
 The portable-app path is native POSIX, not a Linux binary ABI:
 
 1. C runtime and stable syscalls (done: mmap, fds, write, exit)
-2. File descriptors and VFS (done: read-only ramfs, stdout/stderr, stdin)
+2. File descriptors and VFS (done: ramfs, stdout/stderr/stdin, FAT32 block
+   backend; no unified VFS or mount table yet)
 3. Service IPC and discovery (done: channels, registry, echo test)
 4. Shared-memory surfaces, blocking queues, userland spawn-by-path
 5. C++ runtime completion (full libc++/libstdc++, iostreams, threads, chrono,
@@ -383,6 +404,14 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
   and ring-3 preemption counters
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
+- AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
+  512-byte and 4 KiB clusters; `fsck.fat` reports no errors
+- xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and
+  SuperSpeed, INQUIRY/READ CAPACITY work, `fattest` passes, and
+  `/boot/persist.txt` survived a reboot with a clean `fsck.fat`
+- USB recovery: a timed-out transfer re-enumerates the controller and retries
+  successfully
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted
-from the physical device under QEMU using a snapshot.
+from the physical device under QEMU using a snapshot.  Re-flashing the physical
+stick is deferred until Stockfish 17 is playable and fully tested.

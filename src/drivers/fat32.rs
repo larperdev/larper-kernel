@@ -796,6 +796,204 @@ fn update_entry(location: Location, cluster: u32, size: u32) -> Result<(), Error
     write_lba(location.lba, &sector)
 }
 
+fn next_location(mut location: Location) -> Location {
+    location.offset += 32;
+    if location.offset >= SECTOR_SIZE {
+        location.offset = 0;
+        location.lba += 1;
+    }
+    location
+}
+
+fn short_entry_exists(volume: &Volume, directory: u32, field: &[u8; 11]) -> Result<bool, Error> {
+    let mut exists = false;
+    walk_directory(volume, directory, |entry, _| {
+        if entry[11] & 0x3F == ATTR_LONG_NAME || entry[11] & ATTR_VOLUME_ID != 0 {
+            return Ok(true);
+        }
+        if &entry[..11] == field {
+            exists = true;
+            return Ok(false);
+        }
+        Ok(true)
+    })?;
+    Ok(exists)
+}
+
+fn alias_field(name: &str, number: u32) -> Result<([u8; 11], u8), Error> {
+    let (base, extension) = match name.rfind('.') {
+        Some(index) => (&name[..index], &name[index + 1..]),
+        None => (name, ""),
+    };
+    let mut field = [b' '; 11];
+    let mut length = 0usize;
+    for byte in base.bytes() {
+        if length >= 6 {
+            break;
+        }
+        let upper = byte.to_ascii_uppercase();
+        if valid_83_char(upper) && upper != b'.' {
+            field[length] = upper;
+            length += 1;
+        }
+    }
+    if length == 0 {
+        field[length] = b'F';
+        length += 1;
+    }
+    field[length] = b'~';
+    length += 1;
+    let mut digits = [0u8; 4];
+    let mut digit_count = 0usize;
+    let mut value = number.max(1);
+    while value > 0 && digit_count < digits.len() {
+        digits[digit_count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        digit_count += 1;
+    }
+    while digit_count > 0 && length < 8 {
+        digit_count -= 1;
+        field[length] = digits[digit_count];
+        length += 1;
+    }
+    for (index, byte) in extension.bytes().take(3).enumerate() {
+        let upper = byte.to_ascii_uppercase();
+        if valid_83_char(upper) {
+            field[8 + index] = upper;
+        }
+    }
+    Ok((field, 0))
+}
+
+fn short_alias(volume: &Volume, directory: u32, name: &str) -> Result<([u8; 11], u8, bool), Error> {
+    if let Ok((field, flags)) = short_name_field(name) {
+        return Ok((field, flags, false));
+    }
+    if name.len() > 255 || !name.is_ascii() {
+        return Err(Error::Unsupported);
+    }
+    for number in 1..1000 {
+        let (field, flags) = alias_field(name, number)?;
+        if !short_entry_exists(volume, directory, &field)? {
+            return Ok((field, flags, true));
+        }
+    }
+    Err(Error::Full)
+}
+
+fn lfn_checksum(field: &[u8; 11]) -> u8 {
+    let mut sum = 0u8;
+    for &byte in field {
+        sum = sum.rotate_right(1).wrapping_add(byte);
+    }
+    sum
+}
+
+fn lfn_entries(name: &str, field: &[u8; 11], entries: &mut [[u8; 32]; 20]) -> Result<usize, Error> {
+    if !name.is_ascii() || name.is_empty() {
+        return Err(Error::Unsupported);
+    }
+    let bytes = name.as_bytes();
+    let count = bytes.len().div_ceil(13);
+    if count == 0 || count > entries.len() {
+        return Err(Error::Unsupported);
+    }
+    let checksum = lfn_checksum(field);
+    for (chunk, slot) in entries.iter_mut().take(count).enumerate() {
+        let sequence = count - chunk;
+        let last = sequence == count;
+        let mut entry = [0u8; 32];
+        entry[0] = sequence as u8 | if last { 0x40 } else { 0 };
+        entry[11] = ATTR_LONG_NAME;
+        entry[13] = checksum;
+        for (index, &offset) in LFN_CHAR_OFFSETS.iter().enumerate() {
+            let position = chunk * 13 + index;
+            let unit = if position < bytes.len() {
+                bytes[position] as u16
+            } else if position == bytes.len() {
+                0u16
+            } else {
+                0xFFFFu16
+            };
+            entry[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        *slot = entry;
+    }
+    Ok(count)
+}
+
+fn find_free_run(volume: &Volume, directory: u32, count: usize) -> Result<Location, Error> {
+    let slots = volume.sectors_per_cluster as usize * SECTOR_SIZE / 32;
+    if count == 0 || count > slots {
+        return Err(Error::Unsupported);
+    }
+    let mut cluster = directory;
+    let mut visited = 0u32;
+    loop {
+        let lba = cluster_lba(volume, cluster)?;
+        let mut run = 0usize;
+        let mut start = 0usize;
+        for sector_index in 0..volume.sectors_per_cluster as usize {
+            let mut sector = [0u8; SECTOR_SIZE];
+            read_lba(lba + sector_index as u64, &mut sector)?;
+            for index in 0..SECTOR_SIZE / 32 {
+                let first = sector[index * 32];
+                if first == 0 || first == 0xE5 {
+                    if run == 0 {
+                        start = sector_index * (SECTOR_SIZE / 32) + index;
+                    }
+                    run += 1;
+                    if run == count {
+                        return Ok(Location {
+                            lba: lba + (start / (SECTOR_SIZE / 32)) as u64,
+                            offset: (start % (SECTOR_SIZE / 32)) * 32,
+                        });
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+        }
+        visited += 1;
+        if visited > volume.cluster_count {
+            return Err(Error::Invalid);
+        }
+        match next_cluster(volume, cluster)? {
+            Some(next) => cluster = next,
+            None => {
+                if count > slots {
+                    return Err(Error::Unsupported);
+                }
+                let new = allocate_cluster(volume)?;
+                zero_cluster(volume, new)?;
+                set_fat_entry(volume, cluster, new)?;
+                return Ok(Location {
+                    lba: cluster_lba(volume, new)?,
+                    offset: 0,
+                });
+            }
+        }
+    }
+}
+
+fn write_named_entry(
+    volume: &Volume,
+    directory: u32,
+    name: &str,
+    field: &[u8; 11],
+    entry: &[u8; 32],
+) -> Result<(), Error> {
+    let mut long_entries = [[0u8; 32]; 20];
+    let count = lfn_entries(name, field, &mut long_entries)?;
+    let mut location = find_free_run(volume, directory, count + 1)?;
+    for long_entry in long_entries.iter().take(count) {
+        write_entry(location, long_entry)?;
+        location = next_location(location);
+    }
+    write_entry(location, entry)?;
+    Ok(())
+}
+
 fn find_free_slot(volume: &Volume, directory: u32) -> Result<Location, Error> {
     let mut cluster = directory;
     let mut visited = 0u32;
@@ -852,6 +1050,11 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
             return Err(Error::ReadOnly);
         }
     }
+    let new_name = if existing.is_none() {
+        Some(short_alias(&volume, parent.cluster, name)?)
+    } else {
+        None
+    };
 
     let mut first_cluster = 0u32;
     let mut allocated = 0u32;
@@ -896,10 +1099,14 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
             attr: found.entry.attr,
         }
     } else {
-        let (field, flags) = short_name_field(name)?;
+        let (field, flags, _) = new_name.ok_or(Error::Unsupported)?;
         let entry = make_entry(field, flags, ATTR_ARCHIVE, first_cluster, data.len() as u32);
-        let location = find_free_slot(&volume, parent.cluster)?;
-        write_entry(location, &entry)?;
+        if let Err(error) = write_named_entry(&volume, parent.cluster, name, &field, &entry) {
+            if first_cluster >= 2 {
+                let _ = free_chain(&volume, first_cluster);
+            }
+            return Err(error);
+        }
         Entry {
             cluster: first_cluster,
             size: data.len() as u32,

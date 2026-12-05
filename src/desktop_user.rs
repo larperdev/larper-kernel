@@ -25,7 +25,7 @@ const SYS_SERVICE_LOOKUP: u64 = 20;
 const SYS_FAT_READ: u64 = 29;
 const SYS_FAT_WRITE: u64 = 30;
 const SETTINGS_PATH: &[u8] = b"/larper.cfg";
-const GAME_PATH: &[u8] = b"/larper.gam";
+const GAME_PATH: &[u8] = b"/larper.game";
 
 const DESKTOP: u32 = 0x008080;
 const WINDOW: u32 = 0xC0C0C0;

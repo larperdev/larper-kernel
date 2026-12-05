@@ -75,7 +75,7 @@ graphical environment.
   limits
 - Userland FAT32 persistence: `SYS_FAT_READ`/`SYS_FAT_WRITE` access the
   selected USB/AHCI volume; the desktop saves its chess level to
-  `/larper.cfg` and the current game FEN to `/larper.gam`, both restored on
+  `/larper.cfg` and the current game FEN to `/larper.game`, both restored on
   the next boot
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
@@ -174,7 +174,7 @@ The first screen is the userspace environment.  Type into the terminal:
 | `start` | open the Start menu |
 | `chess` | open the windowed chess app |
 | `level [1-8]` | show or set the chess level (saved to USB storage) |
-| `save` | write the current chess position to `/larper.gam` |
+| `save` | write the current chess position to `/larper.game` |
 | `sfmove <uci>` | play a move and let Stockfish reply |
 | `engine` | connect to the Stockfish service and report status |
 | `sfgo` | run a start-position Stockfish probe search |
@@ -346,9 +346,9 @@ scripts/             build, USB image, run, test
   `SYS_MMAP` is a zeroing bump allocator; the whole window is reclaimed when
   the process address space is destroyed.  The demo C runtime uses it for its
   own heap and malloc arena.
-- FAT32 creation supports 8.3 names for user saves; long-name directory
-  entries are read but not created, so desktop save files use `/larper.cfg`
-  and `/larper.gam`.
+- FAT32 file creation supports long names: it writes a unique `NAME~N.EXT`
+  short alias plus checksummed LFN directory entries, and reads them back.
+  Long directory names still require 8.3.
 - Each user task has a small file-descriptor table over the volatile ramfs.
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
@@ -515,9 +515,13 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `settings: loaded`, `level` reports 6, and the chess window opens at
   Level 6.  The xHCI MMIO remap fix keeps subsequent kernel USB access
   fault-free
+- FAT long names: desktop `save` creates `/larper.game` with a
+  `LARPER~1.GAM` short alias and LFN entry; host `mdir` shows the long name,
+  kernel `fatcat /larper.game` reads the FEN, and `fsck.fat -n` reports no
+  errors
 - Game persistence: `sfmove e2e4` plus the Stockfish reply saves
   `rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2` to
-  `/larper.gam`; after reboot the desktop logs `game: resumed saved position`
+  `/larper.game`; after reboot the desktop logs `game: resumed saved position`
   and the chess window shows the e2e4/e7e5 position with White to move
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes

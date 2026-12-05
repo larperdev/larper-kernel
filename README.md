@@ -44,6 +44,9 @@ graphical environment.
   inside the OS
 - Per-process file descriptors: `open`, `read`, `write`, and `close` on top of
   the ramfs; the C demo reads `/etc/motd` through them
+- Kernel message channels and a service registry: named services, fixed-size
+  FIFO messages, ownership and close-on-exit; an isolated C client discovers
+  the kernel `echo` service and exchanges messages with it
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -157,6 +160,8 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `history`, `test`, `ring3` | shell/history/self-test/init |
 | `hello` | run the demo C app and its mmap heap |
 | `hellocpp` | run the demo C++ app (vector/sort/string/optional) |
+| `echoserver` | start the kernel echo IPC service |
+| `ipc` | run the C IPC client against the `echo` service |
 | `ps` | list tasks, kind, state, runtime ticks, switches, and work |
 | `spawn [name]` | start a preemptible kernel worker thread |
 | `kill <id>` | stop a task created with `spawn` |
@@ -187,6 +192,10 @@ src/
   minicpp.cpp       C++ runtime: new/delete and throw helpers
   cpp_compat.h      freestanding libstdc++ compatibility declarations
   hello_cpp.cpp     C++ demo app (vector/sort/string/optional)
+  ipc.rs            kernel channels and service registry
+  ipc_demo.rs       kernel echo service
+  ipc_app.rs        C IPC client launcher
+  ipc.c             C IPC client
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -243,6 +252,12 @@ scripts/             build, USB image, run, test
   and throw stubs.  This proves the header-heavy STL path.  It is not a full
   libstdc++/libc++ port yet: iostreams, fstream, locale, threads, `chrono`,
   filesystem, and a full libc remain.
+- IPC is a kernel service layer: 32 channels, 8 messages of 256 bytes each,
+  and 16 named services.  A channel is owned by its creator and closed when
+  that task exits; messages are copied across address spaces, never shared
+  directly.  The echo service is a kernel thread; the client is a separate C
+  process.  Blocking queues, shared-memory surfaces, userland `spawn`, and a
+  window server are the next scalability layers.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -279,12 +294,14 @@ The portable-app path is native POSIX, not a Linux binary ABI:
 
 1. C runtime and stable syscalls (done: mmap, fds, write, exit)
 2. File descriptors and VFS (done: read-only ramfs, stdout/stderr, stdin)
-3. C++ runtime (partial: vector/sort/string/optional; full libc++/libstdc++,
-   iostreams, threads, chrono, and filesystem still pending)
-4. pthread shims backed by the scheduler
-5. SDL2 framebuffer/input backend and a small window server
-6. Build SDK for recompiling C/C++ apps
-7. Stockfish single-threaded, embedded NNUE, validated with upstream perft/bench
+3. Service IPC and discovery (done: channels, registry, echo test)
+4. Shared-memory surfaces, blocking queues, userland spawn-by-path
+5. C++ runtime completion (full libc++/libstdc++, iostreams, threads, chrono,
+   filesystem)
+6. SDL2 framebuffer/input backend and a window server
+7. Build SDK for recompiling C/C++ apps
+8. Stockfish as a separate engine process, single-threaded, embedded NNUE,
+   validated with upstream perft/bench
 
 The target is source portability with native performance: apps are recompiled
 against the Larper SDK, not run as unmodified Linux binaries.
@@ -318,6 +335,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `close` (161 bytes), invalid path rejected
 - C++ app: `std::vector` sort, `std::string` append, and `std::optional` all
   run in ring 3 and exit with status 0
+- IPC: `ipc` before the server reports service-not-found; after `echoserver`
+  it receives `ipc reply: ping from C`, exits 0, and `ps` shows the echo
+  service blocked
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

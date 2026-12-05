@@ -5,6 +5,7 @@ use core::alloc::Layout;
 
 use crate::arch::{cpu, gdt, idt, interrupts, keyboard, pit, rtc};
 use crate::drivers::{ata, pci};
+use crate::ipc;
 use crate::memory::{frames, heap, paging};
 use crate::println;
 use crate::ramfs;
@@ -75,6 +76,7 @@ pub fn run(automatic: bool) -> bool {
         breakpoint_test(),
     );
     test(&mut failures, "ramfs", ramfs::self_test());
+    test(&mut failures, "kernel IPC channels", ipc::self_test());
     test(&mut failures, "ring-3 init round trip", user::self_test());
 
     let passed = failures == 0;

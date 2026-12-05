@@ -13,6 +13,7 @@
 use core::ptr;
 
 use crate::arch::{cpu, gdt, interrupts, pit};
+use crate::ipc;
 use crate::memory::{frames, paging};
 use crate::ramfs;
 use crate::sync::SyncUnsafeCell;
@@ -333,6 +334,8 @@ fn exit_current() -> ! {
         let sched = scheduler();
         if (*sched).started {
             let current = (*sched).current;
+            let id = (*sched).tasks[current].id;
+            ipc::close_owned(id);
             (*sched).tasks[current].state = State::Dead;
             schedule_locked(false, false);
         }
@@ -496,6 +499,18 @@ pub fn task_finished(id: u64) -> bool {
     finished
 }
 
+pub fn current_id() -> u64 {
+    let enabled = interrupts::disable();
+    let id = unsafe {
+        let sched = scheduler();
+        (*sched).tasks[(*sched).current].id
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    id
+}
+
 pub fn current_is_user() -> bool {
     let enabled = interrupts::disable();
     let user = unsafe {
@@ -539,6 +554,8 @@ pub fn exit_current_user(status: u64) -> ! {
         let sched = scheduler();
         let current = (*sched).current;
         let foreground = (*sched).tasks[current].foreground;
+        let id = (*sched).tasks[current].id;
+        ipc::close_owned(id);
         (*sched).tasks[current].state = State::Dead;
         (*sched).user_exits = (*sched).user_exits.wrapping_add(1);
         if foreground {

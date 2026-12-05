@@ -31,6 +31,7 @@ fn main() {
         "worker.elf",
     );
     build_c_app(&manifest, &out);
+    build_ipc_app(&manifest, &out);
     build_cpp_app(&manifest, &out);
 
     println!("cargo:rerun-if-changed=src/desktop_user.rs");
@@ -39,6 +40,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/crt0.s");
     println!("cargo:rerun-if-changed=src/minic.c");
     println!("cargo:rerun-if-changed=src/hello.c");
+    println!("cargo:rerun-if-changed=src/ipc.c");
     println!("cargo:rerun-if-changed=src/minicpp.cpp");
     println!("cargo:rerun-if-changed=src/hello_cpp.cpp");
     println!("cargo:rerun-if-changed=src/cpp_compat.h");
@@ -199,5 +201,54 @@ fn build_cpp_app(manifest: &str, out: &Path) {
         .expect("failed to link the C++ runtime");
     if !status.success() {
         panic!("C++ hello-world link failed");
+    }
+}
+
+fn build_ipc_app(manifest: &str, out: &Path) {
+    let status = Command::new("gcc")
+        .args([
+            "-c",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-fno-pic",
+            "-fno-pie",
+            "-fno-asynchronous-unwind-tables",
+            "-fno-unwind-tables",
+            "-mno-red-zone",
+            "-mcmodel=large",
+            "-O2",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-o",
+            out.join("ipc.o").to_str().expect("OUT_DIR path"),
+            &format!("{manifest}/src/ipc.c"),
+        ])
+        .status()
+        .expect("failed to run gcc for the IPC app");
+    if !status.success() {
+        panic!("C compilation failed for src/ipc.c");
+    }
+    let status = Command::new("ld")
+        .args([
+            "-m",
+            "elf_x86_64",
+            "-T",
+            &format!("{manifest}/userspace.ld"),
+            "-static",
+            "-nostdlib",
+            "-z",
+            "max-page-size=0x1000",
+            "-o",
+            out.join("ipc.elf").to_str().expect("OUT_DIR path"),
+            out.join("crt0.o").to_str().expect("OUT_DIR path"),
+            out.join("minic.o").to_str().expect("OUT_DIR path"),
+            out.join("ipc.o").to_str().expect("OUT_DIR path"),
+        ])
+        .status()
+        .expect("failed to link the IPC app");
+    if !status.success() {
+        panic!("IPC app link failed");
     }
 }

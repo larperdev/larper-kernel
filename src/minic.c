@@ -8,6 +8,13 @@ typedef __builtin_va_list va_list;
 #define SYS_READ 12
 #define SYS_WRITE_FD 13
 #define SYS_CLOSE 14
+#define SYS_CHANNEL_CREATE 15
+#define SYS_CHANNEL_SEND 16
+#define SYS_CHANNEL_RECV 17
+#define SYS_CHANNEL_CLOSE 18
+#define SYS_SERVICE_REGISTER 19
+#define SYS_SERVICE_LOOKUP 20
+#define SYS_YIELD 8
 
 static inline long syscall1(long number, long a) {
     long result;
@@ -97,6 +104,34 @@ long write(int fd, const void *buffer, size_t length) {
 int close(int fd) {
     long result = syscall1(SYS_CLOSE, fd);
     return (int)result;
+}
+
+long channel_create(void) {
+    return syscall1(SYS_CHANNEL_CREATE, 0);
+}
+
+long channel_send(long channel, const void *buffer, size_t length) {
+    return syscall3(SYS_CHANNEL_SEND, channel, (long)buffer, (long)length);
+}
+
+long channel_recv(long channel, void *buffer, size_t capacity) {
+    return syscall3(SYS_CHANNEL_RECV, channel, (long)buffer, (long)capacity);
+}
+
+long channel_close(long channel) {
+    return syscall1(SYS_CHANNEL_CLOSE, channel);
+}
+
+long service_register(const char *name, long channel) {
+    return syscall3(SYS_SERVICE_REGISTER, (long)name, (long)strlen(name), channel);
+}
+
+long service_lookup(const char *name) {
+    return syscall3(SYS_SERVICE_LOOKUP, (long)name, (long)strlen(name), 0);
+}
+
+void task_yield(void) {
+    syscall1(SYS_YIELD, 0);
 }
 
 void *mmap(size_t length) {

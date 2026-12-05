@@ -23,6 +23,12 @@ const SYS_OPEN: u64 = 11;
 const SYS_READ: u64 = 12;
 const SYS_WRITE_FD: u64 = 13;
 const SYS_CLOSE: u64 = 14;
+const SYS_CHANNEL_CREATE: u64 = 15;
+const SYS_CHANNEL_SEND: u64 = 16;
+const SYS_CHANNEL_RECV: u64 = 17;
+const SYS_CHANNEL_CLOSE: u64 = 18;
+const SYS_SERVICE_REGISTER: u64 = 19;
+const SYS_SERVICE_LOOKUP: u64 = 20;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 #[repr(C)]
@@ -69,6 +75,12 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx as usize),
         SYS_WRITE_FD => sys_write_fd(frame.rdi, frame.rsi, frame.rdx as usize),
         SYS_CLOSE => crate::sched::close_file(frame.rdi),
+        SYS_CHANNEL_CREATE => crate::ipc::create(crate::sched::current_id()).unwrap_or(u64::MAX),
+        SYS_CHANNEL_SEND => sys_channel_send(frame.rdi, frame.rsi, frame.rdx as usize),
+        SYS_CHANNEL_RECV => sys_channel_recv(frame.rdi, frame.rsi, frame.rdx as usize),
+        SYS_CHANNEL_CLOSE => crate::ipc::close(frame.rdi, crate::sched::current_id()) as u64,
+        SYS_SERVICE_REGISTER => sys_service_register(frame.rdi, frame.rsi as usize, frame.rdx),
+        SYS_SERVICE_LOOKUP => sys_service_lookup(frame.rdi, frame.rsi as usize),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -156,6 +168,62 @@ fn sys_write_fd(fd: u64, pointer: u64, length: usize) -> u64 {
     };
     console::write_bytes(bytes);
     length as u64
+}
+
+fn sys_channel_send(id: u64, pointer: u64, length: usize) -> u64 {
+    if length > crate::ipc::MESSAGE_SIZE {
+        return u64::MAX;
+    }
+    let Some(bytes) = user_range(pointer, length) else {
+        return u64::MAX;
+    };
+    let mut buffer = [0u8; crate::ipc::MESSAGE_SIZE];
+    buffer[..length].copy_from_slice(bytes);
+    match crate::ipc::send(id, &buffer[..length]) {
+        Ok(()) => 0,
+        Err(_) => u64::MAX,
+    }
+}
+
+fn sys_channel_recv(id: u64, pointer: u64, capacity: usize) -> u64 {
+    if capacity > crate::ipc::MESSAGE_SIZE {
+        return u64::MAX;
+    }
+    let Some(output) = user_range_mut(pointer, capacity) else {
+        return u64::MAX;
+    };
+    let mut buffer = [0u8; crate::ipc::MESSAGE_SIZE];
+    match crate::ipc::receive(id, &mut buffer[..capacity]) {
+        Ok(length) => {
+            output[..length].copy_from_slice(&buffer[..length]);
+            length as u64
+        }
+        Err(_) => u64::MAX,
+    }
+}
+
+fn sys_service_register(pointer: u64, length: usize, channel: u64) -> u64 {
+    if length == 0 || length >= 16 {
+        return u64::MAX;
+    }
+    let Some(bytes) = user_range(pointer, length) else {
+        return u64::MAX;
+    };
+    if crate::ipc::register(bytes, channel) {
+        0
+    } else {
+        u64::MAX
+    }
+}
+
+fn sys_service_lookup(pointer: u64, length: usize) -> u64 {
+    if length == 0 || length >= 16 {
+        return u64::MAX;
+    }
+    let Some(bytes) = user_range(pointer, length) else {
+        return u64::MAX;
+    };
+    crate::ipc::lookup(bytes).unwrap_or(u64::MAX)
 }
 
 fn sys_fb_info(info_pointer: u64) -> u64 {

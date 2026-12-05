@@ -5,6 +5,8 @@ use crate::drivers::{ata, pci, vga};
 use crate::hello;
 use crate::hello_cpp;
 use crate::input;
+use crate::ipc_app;
+use crate::ipc_demo;
 use crate::job;
 use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
@@ -52,6 +54,8 @@ const COMMANDS: &[&str] = &[
     "uspawn",
     "hello",
     "hellocpp",
+    "echoserver",
+    "ipc",
     "ring3",
     "user",
     "history",
@@ -366,6 +370,16 @@ fn execute(command: &str, history: &History) {
         }
         "hellocpp" => {
             hello_cpp::run();
+        }
+        "echoserver" => {
+            if ipc_demo::start() {
+                println!("echo service started");
+            } else {
+                println!("echo service failed to start");
+            }
+        }
+        "ipc" => {
+            ipc_app::run();
         }
         "uspawn" => match job::spawn() {
             Ok(id) => println!("started background user task {}", id),
@@ -746,6 +760,8 @@ fn help() {
     println!("  uspawn            start the background ring-3 worker process");
     println!("  hello             run the demo C app with its own mmap heap");
     println!("  hellocpp          run the demo C++ app (vector/sort/optional)");
+    println!("  echoserver        start the kernel echo IPC service");
+    println!("  ipc               run the C IPC client against echo");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

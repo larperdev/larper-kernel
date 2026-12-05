@@ -67,9 +67,9 @@ graphical environment.
   Stockfish NNUE when the NNUE module is present and falls back to the native
   engine otherwise
 - Multicore search: helper workers share the engine address space and run in
-  ring 3 on the application processors, with park/unpark scheduling and
-  shared TT/history/network; the service sizes itself from the online CPU
-  count
+  ring 3 on the application processors, with park/unpark scheduling, a
+  reschedule IPI for immediate wake, and shared TT/history/network; the
+  service sizes itself from the online CPU count
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -299,7 +299,8 @@ scripts/             build, USB image, run, test
 - APs run preemptive kernel and ring-3 tasks with per-CPU TSS/GDT, privilege
   stacks, LAPIC timers, CR3 switching, and round-robin scheduling.  AP user
   syscalls cover ticks, yield, exit, park/unpark, CPU count, and serial
-  debug output.  Thread creation maps a per-thread stack into an existing
+  debug output; a fixed-delivery IPI wakes a parked worker as soon as the
+  main thread posts work.  Thread creation maps a per-thread stack into an existing
   process address space and pins the helper to an AP; the Stockfish service
   uses this for multicore search.  mmap and file descriptors remain
   CPU-0-only, and AP task slots are not reaped yet (16 slots).
@@ -476,8 +477,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
   on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
   34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks
-  and parks afterwards.  Repeated probes complete, and the single-thread
-  upstream bench still reproduces 59,450 nodes under `-smp 4`
+  and parks afterwards.  Under `-smp 8`, seven `sfthread` workers run on APs
+  1-7 and complete three repeated depth-12 probes with no faults; the
+  reschedule IPI wakes every worker immediately.  The single-thread upstream
+  bench still reproduces 59,450 nodes under `-smp 4`
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

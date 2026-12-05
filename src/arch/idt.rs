@@ -97,6 +97,7 @@ extern "C" {
     fn irq_46();
     fn irq_47();
     fn irq_64();
+    fn irq_65();
 
     fn isr_128();
 }
@@ -142,6 +143,13 @@ pub fn init() {
             idt,
             crate::arch::apic::timer_vector() as usize,
             irq_64 as *const () as usize as u64,
+            0,
+            0,
+        );
+        set_gate(
+            idt,
+            crate::arch::apic::RESCHEDULE_VECTOR as usize,
+            irq_65 as *const () as usize as u64,
             0,
             0,
         );
@@ -310,6 +318,10 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         64 => {
             crate::arch::apic::eoi();
             crate::ap_sched::on_timer();
+        }
+        65 => {
+            crate::arch::apic::eoi();
+            crate::ap_sched::on_reschedule();
         }
         _ => {
             console::emergency_print(format_args!("unexpected interrupt vector {}\n", vector));

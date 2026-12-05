@@ -213,6 +213,14 @@ pub fn is_online(index: usize) -> bool {
     index < MAX_CPUS && AP_ONLINE[index].load(Ordering::Acquire)
 }
 
+pub fn apic_id(index: usize) -> Option<u8> {
+    let info = acpi::info()?;
+    info.cpus
+        .get(index)
+        .filter(|cpu| cpu.enabled)
+        .map(|cpu| cpu.apic_id)
+}
+
 pub fn heartbeat(index: usize) -> u64 {
     if index < MAX_CPUS {
         AP_HEARTBEAT[index].load(Ordering::Relaxed)

@@ -1083,7 +1083,7 @@ fn sf_probe(depth: u64) {
         return;
     }
     let mut reply = [0u8; 256];
-    while pit::ticks().saturating_sub(start) < (3000 + depth * 3000) {
+    while pit::ticks().saturating_sub(start) < 60_000 {
         if let Ok(length) = ipc::receive(reply_channel, &mut reply) {
             let text = core::str::from_utf8(&reply[..length]).unwrap_or("<binary>");
             let elapsed = pit::ticks().saturating_sub(start) * 10;

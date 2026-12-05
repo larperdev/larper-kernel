@@ -284,20 +284,41 @@ pub fn park_current() {
 }
 
 pub fn unpark(id: u64) -> bool {
-    let mut tasks = TASKS.lock();
-    for task in tasks.iter_mut() {
-        if task.id != id || task.state == State::Dead || task.state == State::Unused {
-            continue;
+    let mut target_cpu = None;
+    let mut found = false;
+    let mut send_ipi = false;
+    {
+        let mut tasks = TASKS.lock();
+        for task in tasks.iter_mut() {
+            if task.id != id || task.state == State::Dead || task.state == State::Unused {
+                continue;
+            }
+            found = true;
+            if task.state == State::Parked {
+                task.state = State::Ready;
+                task.wake_pending = false;
+                target_cpu = Some(task.cpu as usize);
+                send_ipi = true;
+            } else {
+                task.wake_pending = true;
+            }
+            break;
         }
-        if task.state == State::Parked {
-            task.state = State::Ready;
-            task.wake_pending = false;
-        } else {
-            task.wake_pending = true;
-        }
-        return true;
     }
-    false
+    if send_ipi {
+        if let Some(apic) = target_cpu.and_then(crate::smp::apic_id) {
+            crate::arch::apic::send_reschedule(apic);
+        }
+    }
+    found
+}
+
+pub fn on_reschedule() {
+    let cpu = crate::smp::current_index();
+    if cpu == 0 || cpu >= MAX_CPUS || !STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    schedule(cpu);
 }
 
 extern "C" fn ap_task_entry() -> ! {

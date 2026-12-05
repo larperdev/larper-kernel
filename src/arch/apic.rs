@@ -23,6 +23,7 @@ const ICR_DELIVERY_PENDING: u32 = 1 << 12;
 const ICR_INIT_ASSERT: u32 = 0x0000_C500;
 const ICR_INIT_DEASSERT: u32 = 0x0000_8500;
 const ICR_SIPI: u32 = 0x0000_4600;
+pub const RESCHEDULE_VECTOR: u8 = 0x41;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -142,6 +143,13 @@ pub fn send_init(destination: u8) {
 pub fn send_sipi(destination: u8, vector: u8) {
     if let Some(base) = base() {
         send(base, destination, ICR_SIPI | vector as u32);
+    }
+}
+
+/// Fixed-delivery IPI used to wake a parked AP task immediately.
+pub fn send_reschedule(destination: u8) {
+    if let Some(base) = base() {
+        send(base, destination, RESCHEDULE_VECTOR as u32);
     }
 }
 

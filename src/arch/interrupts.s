@@ -78,6 +78,7 @@ irq 45
 irq 46
 irq 47
 irq 64
+irq 65
 
 .global isr_128
 .type isr_128, @function

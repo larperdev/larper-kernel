@@ -350,9 +350,9 @@ scripts/             build, USB image, run, test
   `SYS_MMAP` is a zeroing bump allocator; the whole window is reclaimed when
   the process address space is destroyed.  The demo C runtime uses it for its
   own heap and malloc arena.
-- FAT32 file creation supports long names: it writes a unique `NAME~N.EXT`
-  short alias plus checksummed LFN directory entries, and reads them back.
-  Long directory names still require 8.3.
+- FAT32 creation supports long names for both files and directories: it
+  writes a unique `NAME~N.EXT` short alias plus checksummed LFN directory
+  entries, reads them back, and removes the LFN entries with the file.
 - Each user task has a small file-descriptor table over the volatile ramfs.
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
@@ -411,8 +411,9 @@ scripts/             build, USB image, run, test
 - FAT32 is the persistent filesystem.  It supports bare FAT32 volumes and MBR
   partitions, 512-byte sectors, LFN lookup, multi-cluster read/write,
   directory create/remove, FAT mirror updates, and FSInfo maintenance.
-  Creation uses 8.3 names; long-name creation, timestamps (entries are stamped
-  1980-01-01), GPT, exFAT, and journaling are not implemented.
+  Long-name creation writes a unique short alias and checksummed LFN entries
+  for files and directories; timestamps (entries are stamped 1980-01-01), GPT,
+  exFAT, and journaling are not implemented.
 - Storage prefers a USB xHCI mass-storage device, then AHCI.  xHCI currently
   handles directly attached bulk-only devices; hubs, EHCI, UAS, hotplug, and
   interrupt-driven I/O are not implemented.  A failed USB transfer triggers
@@ -522,7 +523,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - FAT long names: desktop `save` creates `/larper.game` with a
   `LARPER~1.GAM` short alias and LFN entry; host `mdir` shows the long name,
   kernel `fatcat /larper.game` reads the FEN, and `fsck.fat -n` reports no
-  errors
+  errors.  `fattest` also round-trips `/Long Test File.txt`, verifies a plain
+  file after LFN deletion, and creates/removes `/Long Directory Name/Inner
+  File.txt`
 - Game persistence: `sfmove e2e4` plus the Stockfish reply saves
   `rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2` to
   `/larper.game`; after reboot the desktop logs `game: resumed saved position`

@@ -920,9 +920,12 @@ fn lfn_entries(name: &str, field: &[u8; 11], entries: &mut [[u8; 32]; 20]) -> Re
         return Err(Error::Unsupported);
     }
     let checksum = lfn_checksum(field);
-    for (chunk, slot) in entries.iter_mut().take(count).enumerate() {
-        let sequence = count - chunk;
-        let last = sequence == count;
+    for (slot_index, slot) in entries.iter_mut().take(count).enumerate() {
+        // Directory order is the highest sequence number first; its entry
+        // carries the 0x40 last flag and the final chunk of the name.
+        let chunk = count - 1 - slot_index;
+        let sequence = chunk + 1;
+        let last = chunk == count - 1;
         let mut entry = [0u8; 32];
         entry[0] = sequence as u8 | if last { 0x40 } else { 0 };
         entry[11] = ATTR_LONG_NAME;
@@ -1278,5 +1281,40 @@ pub fn self_test() -> Result<(), Error> {
         return Err(Error::Invalid);
     }
     remove("/fattest.bin")?;
+
+    let long_path = "/Long Test File.txt";
+    write_file(long_path, &data[..300])?;
+    let mut long_readback = alloc::vec![0u8; 300];
+    let count = read_file(long_path, 0, &mut long_readback)?;
+    if count != long_readback.len() || long_readback != data[..300] {
+        let _ = remove(long_path);
+        return Err(Error::Invalid);
+    }
+    remove(long_path)?;
+
+    write_file("/plain.txt", b"plain")?;
+    let mut plain = [0u8; 5];
+    if read_file("/plain.txt", 0, &mut plain)? != plain.len() || &plain != b"plain" {
+        let _ = remove("/plain.txt");
+        return Err(Error::Invalid);
+    }
+    remove("/plain.txt")?;
+
+    let long_directory = "/Long Directory Name";
+    create_dir(long_directory)?;
+    let inner = "/Long Directory Name/Inner File.txt";
+    if let Err(error) = write_file(inner, b"nested long names") {
+        let _ = remove(long_directory);
+        return Err(error);
+    }
+    let mut nested = [0u8; 17];
+    if read_file(inner, 0, &mut nested)? != nested.len() || &nested != b"nested long names" {
+        let _ = remove(inner);
+        let _ = remove(long_directory);
+        return Err(Error::Invalid);
+    }
+    remove(inner)?;
+    remove(long_directory)?;
+
     Ok(())
 }

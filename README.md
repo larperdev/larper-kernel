@@ -70,6 +70,9 @@ graphical environment.
   ring 3 on the application processors, with park/unpark scheduling, a
   reschedule IPI for immediate wake, and shared TT/history/network; the
   service sizes itself from the online CPU count
+- Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
+  search budgets, and the service accepts depth-only, time-only, or combined
+  limits
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -196,7 +199,8 @@ window server.
 Open **Chess** from the desktop icon, the Start menu, or the terminal command
 `chess`.  Click a piece, then a highlighted destination square.  **New**
 resets the position; **Level** cycles through 1-8, which map to Stockfish
-search depths when the engine service is available.  `Esc` closes the window.
+search budgets (50 ms up to 3 s, with a depth cap) when the engine service is
+available.  `Esc` closes the window.
 The pieces and board are original Larper assets.
 
 When booted with the NNUE module (`boot/grub-nnue.cfg`, 132 MiB), the kernel
@@ -337,14 +341,15 @@ scripts/             build, USB image, run, test
   attack, move-generation, search core, NNUE network, FEN parser, and a
   persistent request/reply service.  The search port uses a shared-address-
   space ThreadPool: the main worker searches on the BSP and helper workers
-  run on the APs, sharing the TT, histories, and NNUE network.  UCI and clock
-  management are not connected yet; searches use fixed depths.
+  run on the APs, sharing the TT, histories, and NNUE network.  Searches use
+  a depth cap and/or a per-move time budget; UCI is not connected yet.
 - The NNUE module must be passed by GRUB (`boot/grub-nnue.cfg`) and is mapped
   into the service process read-only.  The service channel carries requests;
   each client supplies a private reply channel so it cannot consume its own
   request.  `sfsearch` still runs the standard 51-position upstream bench at
   depth 6; it validates NNUE loading, FEN/move parsing, search, and move
-  choice.  Clock management, UCI, and strength tuning are next.
+  choice.  Time-budget search is implemented; UCI and finer strength tuning
+  are next.
 - The vendored engine reports version `dev` and targets net
   `nn-cffaa7088d7d`; it follows current upstream master rather than the older
   Stockfish 17 release nets.
@@ -481,6 +486,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   1-7 and complete three repeated depth-12 probes with no faults; the
   reschedule IPI wakes every worker immediately.  The single-thread upstream
   bench still reproduces 59,450 nodes under `-smp 4`
+- Time controls: `sfprobe 0 500` returns a move in ~590 ms and `sfprobe 0 50`
+  returns in ~560 ms on TCG (depth 1 is the first time check); depth-only
+  `sfprobe 8 0` returns in ~1 s, and a 200 ms level-3 `sfmove e2e4` produces
+  the real reply `c7c5` in the chess window
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

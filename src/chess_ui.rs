@@ -645,11 +645,26 @@ impl ChessGame {
             1 => 1,
             2 => 2,
             3 => 4,
-            4 => 5,
-            5 => 6,
-            6 => 7,
-            7 => 9,
-            _ => 11,
+            4 => 6,
+            5 => 8,
+            6 => 10,
+            7 => 12,
+            _ => 14,
+        }
+    }
+
+    /// Per-move search budget in milliseconds.  Combined with the depth cap
+    /// this keeps the UI responsive at every level.
+    pub fn search_time_ms(&self) -> u32 {
+        match self.level {
+            1 => 50,
+            2 => 100,
+            3 => 200,
+            4 => 350,
+            5 => 600,
+            6 => 1000,
+            7 => 1800,
+            _ => 3000,
         }
     }
 

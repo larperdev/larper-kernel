@@ -410,8 +410,16 @@ fn execute(command: &str, history: &History) {
             engine_service::start();
         }
         "sfprobe" => {
-            let depth = rest.parse::<u64>().unwrap_or(6).clamp(1, 24);
-            sf_probe(depth);
+            let mut parts = rest.split_whitespace();
+            let depth = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(6);
+            let movetime = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            sf_probe(depth.min(24), movetime.min(600_000));
         }
         "stockfish" => {
             stockfish::run();
@@ -1061,7 +1069,7 @@ fn fat_cat(path: &str) {
     }
 }
 
-fn sf_probe(depth: u64) {
+fn sf_probe(depth: u64, movetime: u64) {
     let Some(channel) = ipc::lookup(b"engine") else {
         println!("engine: service not running");
         return;
@@ -1072,9 +1080,10 @@ fn sf_probe(depth: u64) {
         return;
     };
     let request = alloc::format!(
-        "search {} 9 {} rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "search {} 9 {} {} rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
         reply_channel,
-        depth
+        depth,
+        movetime
     );
     let start = pit::ticks();
     if ipc::send(channel, request.as_bytes()).is_err() {
@@ -1154,7 +1163,7 @@ fn help() {
     println!("  stockfish         run the Stockfish core perft demo");
     println!("  sfsearch          run the single-thread Stockfish 17 search core");
     println!("  sfserve           start the persistent Stockfish engine service");
-    println!("  sfprobe [depth]   send a search to the engine service and wait");
+    println!("  sfprobe [depth] [ms]  send a search to the engine service and wait");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

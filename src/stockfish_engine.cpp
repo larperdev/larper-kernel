@@ -5,13 +5,15 @@
 // "engine".  Requests are newline-free ASCII messages:
 //
 //   ping <reply> <id>                       -> pong <id>
-//   search <reply> <id> <depth> <fen>       -> bestmove <id> <move> nodes <count>
+//   search <reply> <id> <depth> <movetime_ms> <fen>
+//                                           -> bestmove <id> <move> nodes <count>
 //   quit                                    -> exits
 //
 // The service channel carries requests only.  Replies go to the client's own
 // reply channel so a polling client can never consume its own request.
 //
-// Depth is clamped to 1..24.  A single search runs at a time.
+// Depth is clamped to 0..24, movetime to 0..600000 ms; at least one limit must
+// be nonzero.  A single search runs at a time.
 
 #include <cstdint>
 #include <memory>
@@ -96,6 +98,7 @@ static bool send_reply(long channel, const std::string& reply) {
 static void run_search(long               reply_channel,
                        const std::string& id,
                        int                depth,
+                       long               movetime,
                        const std::string& fen,
                        OptionsMap&        options,
                        ThreadPool&        threads) {
@@ -105,10 +108,12 @@ static void run_search(long               reply_channel,
         return;
     }
 
-    depth = depth < 1 ? 1 : (depth > MAX_DEPTH ? MAX_DEPTH : depth);
+    depth    = depth < 0 ? 0 : (depth > MAX_DEPTH ? MAX_DEPTH : depth);
+    movetime = movetime < 0 ? 0 : (movetime > 600000 ? 600000 : movetime);
 
     Search::LimitsType limits;
     limits.depth     = depth;
+    limits.movetime  = TimePoint(movetime);
     limits.startTime = now();
 
     reply_bestmove_len = 0;
@@ -232,16 +237,27 @@ int main() {
                     send_reply(reply_channel, "error " + id + " malformed search");
                 continue;
             }
-            const int depth = parse_uint(rest.substr(0, depth_end), 0);
-            const std::string fen = rest.substr(depth_end + 1);
-            if (reply_channel <= 0 || depth <= 0 || fen.empty()) {
+            const int depth = parse_uint(rest.substr(0, depth_end), -1);
+            rest.erase(0, depth_end + 1);
+
+            const std::size_t time_end = rest.find(' ');
+            if (time_end == std::string::npos) {
+                log_line("engine: malformed search\n");
+                if (reply_channel > 0)
+                    send_reply(reply_channel, "error " + id + " malformed search");
+                continue;
+            }
+            const long        movetime = parse_uint(rest.substr(0, time_end), -1);
+            const std::string fen      = rest.substr(time_end + 1);
+            if (reply_channel <= 0 || depth < 0 || movetime < 0 || (depth == 0 && movetime == 0)
+                || fen.empty()) {
                 log_line("engine: malformed search\n");
                 if (reply_channel > 0)
                     send_reply(reply_channel, "error " + id + " malformed search");
                 continue;
             }
 
-            run_search(reply_channel, id, depth, fen, options, threads);
+            run_search(reply_channel, id, depth, movetime, fen, options, threads);
         } else {
             log_line("engine: unknown command\n");
         }

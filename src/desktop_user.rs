@@ -1266,7 +1266,7 @@ impl Desktop {
         true
     }
 
-    fn engine_search(&mut self, id: u32, depth: u8, fen: &[u8]) -> bool {
+    fn engine_search(&mut self, id: u32, depth: u8, movetime: u32, fen: &[u8]) -> bool {
         if !self.engine_reply_channel() {
             return false;
         }
@@ -1278,6 +1278,8 @@ impl Desktop {
         push_number(&mut message, &mut length, id as u64);
         push_bytes(&mut message, &mut length, b" ");
         push_number(&mut message, &mut length, depth as u64);
+        push_bytes(&mut message, &mut length, b" ");
+        push_number(&mut message, &mut length, movetime as u64);
         push_bytes(&mut message, &mut length, b" ");
         push_bytes(&mut message, &mut length, fen);
         self.engine_send(&message[..length])
@@ -1302,7 +1304,7 @@ impl Desktop {
         }
         const START_FEN: &[u8] =
             b"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        if self.engine_search(0, 6, START_FEN) {
+        if self.engine_search(0, 6, 0, START_FEN) {
             self.engine.thinking = true;
             self.engine.probe = true;
             self.engine.pending = 0;
@@ -1315,11 +1317,12 @@ impl Desktop {
 
     fn request_engine_move(&mut self) -> bool {
         let depth = self.chess.game.search_depth();
+        let movetime = self.chess.game.search_time_ms();
         let mut fen = [0u8; 96];
         let length = self.chess.game.fen(&mut fen);
         self.engine.next_id = self.engine.next_id.wrapping_add(1).max(1);
         let id = self.engine.next_id;
-        if !self.engine_search(id, depth, &fen[..length]) {
+        if !self.engine_search(id, depth, movetime, &fen[..length]) {
             return false;
         }
         self.engine.thinking = true;
@@ -1328,8 +1331,9 @@ impl Desktop {
         self.engine.started = unsafe { syscall(SYS_TICKS, 0, 0, 0) };
         let mut note = [0u8; 48];
         let mut note_length = 0;
-        push_bytes(&mut note, &mut note_length, b"Stockfish depth ");
-        push_number(&mut note, &mut note_length, depth as u64);
+        push_bytes(&mut note, &mut note_length, b"Stockfish ");
+        push_number(&mut note, &mut note_length, movetime as u64);
+        push_bytes(&mut note, &mut note_length, b" ms");
         self.chess.game.set_note(&note[..note_length]);
         true
     }

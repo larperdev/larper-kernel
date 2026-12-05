@@ -1,7 +1,7 @@
 use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
-use crate::drivers::{ata, pci, vga};
+use crate::drivers::{ahci, ata, fat32, pci, vga};
 use crate::hello;
 use crate::hello_cpp;
 use crate::input;
@@ -39,6 +39,10 @@ const COMMANDS: &[&str] = &[
     "pci",
     "lspci",
     "disks",
+    "ahci",
+    "fat",
+    "fatls",
+    "fatcat",
     "hexdump",
     "vm",
     "cpu",
@@ -408,6 +412,15 @@ fn execute(command: &str, history: &History) {
         "heap" => heap_info(),
         "pci" | "lspci" => pci_info(),
         "disks" => disk_info(),
+        "ahci" => ahci_info(),
+        "fat" => fat_info(),
+        "fatls" => fat_list(rest),
+        "fatcat" => fat_cat(rest),
+        "fatstat" => fat_stat(rest),
+        "fatwrite" => fat_write(rest),
+        "fatmkdir" => fat_mkdir(rest),
+        "fatrm" => fat_remove(rest),
+        "fattest" => fat_self_test(),
         "hexdump" => hexdump(rest),
         "vm" => vm_info(),
         "cpu" => cpu::print_info(),
@@ -728,6 +741,132 @@ fn scheduler_stats() {
     }
 }
 
+fn ahci_info() {
+    match ahci::probe() {
+        Some(info) => {
+            let model = ahci::model_string(&info.model);
+            let model = core::str::from_utf8(&model).unwrap_or("unknown");
+            println!(
+                "ahci: {} sectors ({} MiB)",
+                info.sectors,
+                info.sectors / 2048
+            );
+            println!("model: {}", model.trim_end());
+            let mut sector = [0u8; 512];
+            if ahci::read_sectors(0, 1, &mut sector) {
+                println!("lba0: {:02x}{:02x} signature", sector[510], sector[511]);
+                if sector[510] == 0x55 && sector[511] == 0xAA {
+                    let start =
+                        u32::from_le_bytes([sector[454], sector[455], sector[456], sector[457]]);
+                    println!("mbr: first partition starts at LBA {}", start);
+                } else {
+                    println!("volume: bare filesystem at LBA 0");
+                }
+            } else {
+                println!("ahci: sector read failed");
+            }
+        }
+        None => println!("ahci: no AHCI disk found"),
+    }
+}
+
+fn fat_info() {
+    match fat32::info() {
+        Ok(info) => {
+            println!(
+                "fat32: {} MiB total, {} MiB free, {} clusters of {} bytes",
+                info.total_bytes / (1024 * 1024),
+                info.free_bytes / (1024 * 1024),
+                info.cluster_count,
+                info.cluster_bytes
+            );
+            println!("root cluster: {}", info.root_cluster);
+        }
+        Err(error) => println!("fat32: {}", error.message()),
+    }
+}
+
+fn fat_list(path: &str) {
+    let path = if path.is_empty() { "/" } else { path };
+    if let Err(error) = fat32::list(path) {
+        println!("fatls: {}: {}", path, error.message());
+    }
+}
+
+fn fat_stat(path: &str) {
+    if path.is_empty() {
+        println!("usage: fatstat <path>");
+        return;
+    }
+    match fat32::stat_path(path) {
+        Ok(entry) => println!(
+            "fat32: {} entry, {} bytes, first cluster {}",
+            if entry.is_dir() { "directory" } else { "file" },
+            entry.size,
+            entry.cluster
+        ),
+        Err(error) => println!("fatstat: {}: {}", path, error.message()),
+    }
+}
+
+fn fat_write(arguments: &str) {
+    let split = arguments
+        .find(|character: char| character.is_ascii_whitespace())
+        .unwrap_or(arguments.len());
+    let path = &arguments[..split];
+    let text = arguments[split..].trim_start();
+    if path.is_empty() {
+        println!("usage: fatwrite <path> <text>");
+        return;
+    }
+    match fat32::write_file(path, text.as_bytes()) {
+        Ok(entry) => println!(
+            "wrote {} bytes to {} (cluster {})",
+            entry.size, path, entry.cluster
+        ),
+        Err(error) => println!("fatwrite: {}: {}", path, error.message()),
+    }
+}
+
+fn fat_mkdir(path: &str) {
+    if path.is_empty() {
+        println!("usage: fatmkdir <path>");
+        return;
+    }
+    match fat32::create_dir(path) {
+        Ok(entry) => println!("created directory {} (cluster {})", path, entry.cluster),
+        Err(error) => println!("fatmkdir: {}: {}", path, error.message()),
+    }
+}
+
+fn fat_remove(path: &str) {
+    if path.is_empty() {
+        println!("usage: fatrm <path>");
+        return;
+    }
+    match fat32::remove(path) {
+        Ok(()) => println!("removed {}", path),
+        Err(error) => println!("fatrm: {}: {}", path, error.message()),
+    }
+}
+
+fn fat_self_test() {
+    match fat32::self_test() {
+        Ok(()) => println!("fat32 self-test: PASS"),
+        Err(error) => println!("fat32 self-test: FAIL: {}", error.message()),
+    }
+}
+
+fn fat_cat(path: &str) {
+    if path.is_empty() {
+        println!("usage: fatcat <path>");
+        return;
+    }
+    if let Err(error) = fat32::cat(path) {
+        println!("fatcat: {}: {}", path, error.message());
+    }
+}
+
 fn help() {
     println!("commands:");
     println!("  help              show this help");
@@ -748,6 +887,15 @@ fn help() {
     println!("  heap              kernel heap statistics");
     println!("  pci / lspci       enumerate PCI devices");
     println!("  disks             probe ATA disks");
+    println!("  ahci              probe the AHCI SATA controller");
+    println!("  fat               show the mounted FAT32 volume");
+    println!("  fatls [path]      list a FAT32 directory");
+    println!("  fatcat <path>     print a FAT32 file");
+    println!("  fatstat <path>    show FAT32 file metadata");
+    println!("  fatwrite <p> <t>  create or overwrite a FAT32 file");
+    println!("  fatmkdir <path>   create a FAT32 directory");
+    println!("  fatrm <path>      delete a FAT32 file or empty directory");
+    println!("  fattest           run the FAT32 read/write self-test");
     println!("  hexdump [lba]     hex dump a 512-byte ATA sector");
     println!("  vm                page-table and higher-half info");
     println!("  cpu               CPU vendor, model and features");

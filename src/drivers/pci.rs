@@ -93,6 +93,27 @@ where
     }
 }
 
+/// Read a memory-mapped BAR.  Returns the physical base and whether it is
+/// 64-bit.  I/O BARs return None.
+pub fn memory_bar(device: &Device, index: u8) -> Option<(u64, bool)> {
+    let offset = 0x10 + index * 4;
+    let low = read_config(device.bus, device.device, device.function, offset);
+    if low & 1 != 0 {
+        return None;
+    }
+    let is_64 = low & 4 != 0;
+    let mut address = (low & 0xFFFF_FFF0) as u64;
+    if is_64 {
+        let high = read_config(device.bus, device.device, device.function, offset + 4);
+        address |= (high as u64) << 32;
+    }
+    if address == 0 {
+        None
+    } else {
+        Some((address, is_64))
+    }
+}
+
 pub fn class_name(class: u8, subclass: u8) -> &'static str {
     match class {
         0x00 => "unclassified",

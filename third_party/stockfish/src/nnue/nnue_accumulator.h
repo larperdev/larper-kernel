@@ -20,7 +20,7 @@
 
 #ifndef NNUE_ACCUMULATOR_H_INCLUDED
 #define NNUE_ACCUMULATOR_H_INCLUDED
-#if defined(LARPER_SF_PORT)
+#if defined(LARPER_SF_PORT) && !defined(LARPER_SF_NNUE)
 #include <cstddef>
 
 #include "../position.h"

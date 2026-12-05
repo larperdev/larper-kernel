@@ -55,7 +55,7 @@ class ClippedReLU {
     }
 
     // Read network parameters
-    bool read_parameters(std::istream&) { return true; }
+    bool read_parameters(ReadStream&) { return true; }
 
     // Write network parameters
     bool write_parameters(std::ostream&) const { return true; }

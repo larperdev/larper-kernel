@@ -18,7 +18,7 @@
 
 #ifndef NETWORK_H_INCLUDED
 #define NETWORK_H_INCLUDED
-#if defined(LARPER_SF_PORT)
+#if defined(LARPER_SF_PORT) && !defined(LARPER_SF_NNUE)
 #include <array>
 #include <cstdint>
 
@@ -74,6 +74,9 @@ class Network {
     void load(const std::filesystem::path& rootDirectory,
               std::filesystem::path        evalfilePath,
               EvalFile&                    evalFile);
+#if defined(LARPER_SF_NNUE)
+    bool load_memory(const u8* data, usize size);
+#endif
     bool save(const EvalFile& evalFile, const std::optional<std::filesystem::path>& filename) const;
 
     usize get_content_hash() const;

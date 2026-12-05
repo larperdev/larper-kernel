@@ -80,7 +80,7 @@ struct NetworkArchitecture {
     }
 
     // Read network parameters
-    bool read_parameters(std::istream& stream) {
+    bool read_parameters(ReadStream& stream) {
         return fc_0.read_parameters(stream) && ac_0.read_parameters(stream)
             && fc_1.read_parameters(stream) && ac_1.read_parameters(stream)
             && fc_2.read_parameters(stream);

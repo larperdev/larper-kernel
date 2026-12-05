@@ -826,7 +826,7 @@ pub fn close_file(fd: u64) -> u64 {
 /// allocator; `process::destroy` frees the whole heap window when the task
 /// exits.
 pub fn mmap(length: u64) -> u64 {
-    const MAX_ALLOCATION: u64 = 128 * 1024 * 1024;
+    const MAX_ALLOCATION: u64 = 256 * 1024 * 1024;
     let enabled = interrupts::disable();
     let result = unsafe {
         let sched = scheduler();

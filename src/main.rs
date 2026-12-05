@@ -79,6 +79,18 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     memory::frames::init(&boot_info);
     memory::heap::init();
     let _ = acpi::init(&boot_info);
+    if let Some((start, end)) = boot_info
+        .module("nnue")
+        .or_else(|| boot_info.first_module())
+    {
+        syscall::set_nnue_module(start, end);
+        println!(
+            "nnue: module at {:#x}..{:#x} ({} MiB)",
+            start,
+            end,
+            (end - start) / (1024 * 1024)
+        );
+    }
     ramfs::init();
     sched::init();
     ui::init();
@@ -98,6 +110,15 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
             println!("command line: {}", cmdline);
         }
     }
+    boot_info.for_each_module(|start, end, name| {
+        println!(
+            "module: '{}' {:#x}..{:#x} ({} MiB)",
+            name.unwrap_or("?"),
+            start,
+            end,
+            (end - start) / (1024 * 1024)
+        );
+    });
     println!(
         "cpu: GDT, TSS, IDT, PIC, PIT ready (mouse: {})",
         if mouse_ready { "yes" } else { "no" }

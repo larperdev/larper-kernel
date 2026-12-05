@@ -30,6 +30,7 @@
 
 #include "../misc.h"
 #include "../types.h"
+#include <iosfwd>
 
 #if defined(USE_AVX2)
     #include <immintrin.h>
@@ -55,6 +56,61 @@
 #endif
 
 namespace Stockfish::Eval::NNUE {
+#if defined(LARPER_SF_NNUE)
+class NetStream {
+   public:
+    NetStream(const u8* data, usize size) :
+        data_(data),
+        size_(size) {}
+
+    void read(char* out, usize length) {
+        last_ = 0;
+        if (length > size_ - pos_) {
+            failed_ = true;
+            return;
+        }
+        std::memcpy(out, data_ + pos_, length);
+        pos_ += length;
+        last_ = length;
+    }
+
+    usize gcount() const { return last_; }
+    bool  fail() const { return failed_; }
+    bool  skip(usize length) {
+        if (length > size_ - pos_) {
+            failed_ = true;
+            return false;
+        }
+        pos_ += length;
+        return true;
+    }
+    usize position() const { return pos_; }
+    usize size() const { return size_; }
+
+   private:
+    const u8* data_;
+    usize     size_;
+    usize     pos_    = 0;
+    usize     last_   = 0;
+    bool      failed_ = false;
+};
+
+template<typename T>
+inline T read_little_endian(NetStream& stream) {
+    T value;
+    stream.read(reinterpret_cast<char*>(&value), sizeof(T));
+    return value;
+}
+
+template<typename T>
+inline void read_little_endian(NetStream& stream, T* out, usize count) {
+    stream.read(reinterpret_cast<char*>(out), sizeof(T) * count);
+}
+using ReadStream = NetStream;
+#else
+using ReadStream = std::istream;
+#endif
+
 
 using BiasType         = i16;
 using ThreatWeightType = i8;

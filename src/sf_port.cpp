@@ -29,12 +29,32 @@ extern "C" void* memset(void*, int, size_t);
 extern "C" void* memmove(void*, const void*, size_t);
 extern "C" int   memcmp(const void*, const void*, size_t);
 
+static void* aligned_alloc_port(size_t, size_t);
+static void  aligned_free_port(void*);
+
 extern "C" int abs(int value) { return value < 0 ? -value : value; }
 extern "C" double log10(double value) { return __builtin_log10(value); }
 extern "C" double pow(double base, double exponent) { return __builtin_pow(base, exponent); }
 
 void* operator new(size_t size, const std::nothrow_t&) noexcept { return malloc(size ? size : 1); }
 void  operator delete(void* pointer, const std::nothrow_t&) noexcept { free(pointer); }
+void* operator new(size_t size, std::align_val_t alignment) {
+    void* pointer = aligned_alloc_port(size_t(alignment), size ? size : 1);
+    if (!pointer)
+        abort();
+    return pointer;
+}
+void operator delete(void* pointer, std::align_val_t) noexcept { aligned_free_port(pointer); }
+void operator delete(void* pointer, size_t, std::align_val_t) noexcept { aligned_free_port(pointer); }
+
+extern "C" int __popcountdi2(unsigned long long value) {
+    int count = 0;
+    while (value) {
+        value &= value - 1;
+        ++count;
+    }
+    return count;
+}
 
 extern "C" long larper_now_ms() {
     long ticks;
@@ -147,6 +167,7 @@ u64 ThreadPool::tb_hits() const {
     return threads.empty() ? 0 : u64(main_thread()->worker->tbHits);
 }
 
+#if !defined(LARPER_SF_NNUE)
 Value Eval::evaluate(const Eval::NNUE::Network&,
                      const Position&                pos,
                      Eval::NNUE::AccumulatorStack&,
@@ -156,6 +177,7 @@ Value Eval::evaluate(const Eval::NNUE::Network&,
     const int score = white - black;
     return pos.side_to_move() == WHITE ? score : -score;
 }
+#endif
 
 std::string port_move(Move m) {
     if (m == Move::none())

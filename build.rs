@@ -275,6 +275,23 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
         ("third_party/stockfish/src/tt.cpp", "sfs_tt.o"),
         ("third_party/stockfish/src/timeman.cpp", "sfs_timeman.o"),
         ("third_party/stockfish/src/score.cpp", "sfs_score.o"),
+        (
+            "third_party/stockfish/src/nnue/nnue_accumulator.cpp",
+            "sfs_nnue_accumulator.o",
+        ),
+        (
+            "third_party/stockfish/src/nnue/features/full_threats.cpp",
+            "sfs_full_threats.o",
+        ),
+        (
+            "third_party/stockfish/src/nnue/features/k32h3.cpp",
+            "sfs_k32h3.o",
+        ),
+        (
+            "third_party/stockfish/src/nnue/features/pp_3wide.cpp",
+            "sfs_pp_3wide.o",
+        ),
+        ("src/sf_network_port.cpp", "sfs_network_port.o"),
         ("src/sf_port.cpp", "sfs_port.o"),
         ("src/stockfish_search.cpp", "sfs_main.o"),
     ];
@@ -295,6 +312,7 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
                 "-O2",
                 "-std=c++17",
                 "-DLARPER_SF_PORT",
+                "-DLARPER_SF_NNUE",
                 "-DNDEBUG",
                 "-ffunction-sections",
                 "-fdata-sections",
@@ -343,6 +361,17 @@ fn build_stockfish_search(manifest: &str, out: &Path) {
             out.join("sfs_tt.o").to_str().expect("OUT_DIR path"),
             out.join("sfs_timeman.o").to_str().expect("OUT_DIR path"),
             out.join("sfs_score.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_nnue_accumulator.o")
+                .to_str()
+                .expect("OUT_DIR path"),
+            out.join("sfs_full_threats.o")
+                .to_str()
+                .expect("OUT_DIR path"),
+            out.join("sfs_k32h3.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_pp_3wide.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_network_port.o")
+                .to_str()
+                .expect("OUT_DIR path"),
             out.join("sfs_port.o").to_str().expect("OUT_DIR path"),
             out.join("sfs_main.o").to_str().expect("OUT_DIR path"),
         ])

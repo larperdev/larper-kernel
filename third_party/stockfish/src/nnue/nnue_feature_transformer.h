@@ -197,7 +197,7 @@ class FeatureTransformer {
     ThreatWeightType* pawnPairWeightData() { return threatWeightData() + ThreatWeightSize; }
 
     // Read network parameters
-    bool read_parameters(std::istream& stream) {
+    bool read_parameters(ReadStream& stream) {
         read_little_endian(stream, biases.data(), HalfDimensions);
 
         read_little_endian(stream, threatWeightData(), ThreatWeightSize);

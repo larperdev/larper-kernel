@@ -196,6 +196,26 @@ impl BootInfo {
             .unwrap_or(false)
     }
 
+    pub fn first_module(&self) -> Option<(u64, u64)> {
+        let mut found = None;
+        self.for_each_module(|start, end, _| {
+            if found.is_none() {
+                found = Some((start as u64, end as u64));
+            }
+        });
+        found
+    }
+
+    pub fn module(&self, name: &str) -> Option<(u64, u64)> {
+        let mut found = None;
+        self.for_each_module(|start, end, module_name| {
+            if found.is_none() && module_name == Some(name) {
+                found = Some((start as u64, end as u64));
+            }
+        });
+        found
+    }
+
     pub fn for_each_module<F>(&self, mut callback: F)
     where
         F: FnMut(u32, u32, Option<&str>),

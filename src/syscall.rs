@@ -8,6 +8,7 @@ use crate::console;
 use crate::input;
 use crate::memory::{frames, heap, paging};
 use crate::ramfs;
+use crate::sync::SpinLock;
 use crate::user;
 
 const SYS_WRITE: u64 = 1;
@@ -31,7 +32,35 @@ const SYS_SERVICE_REGISTER: u64 = 19;
 const SYS_SERVICE_LOOKUP: u64 = 20;
 const SYS_SYSINFO: u64 = 21;
 const SYS_TASKS: u64 = 22;
+const SYS_MODULE_MAP: u64 = 23;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
+
+static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
+
+pub fn set_nnue_module(start: u64, end: u64) {
+    *MODULE.lock() = Some((start, end));
+}
+
+fn sys_module_map(base: u64) -> u64 {
+    let Some((start, end)) = *MODULE.lock() else {
+        return u64::MAX;
+    };
+    if end <= start || base < paging::HIGHER_HALF || (base >> 48) != 0xFFFF {
+        return u64::MAX;
+    }
+    let size = end - start;
+    if base.checked_add(size).is_none() {
+        return u64::MAX;
+    }
+    let mut offset = 0u64;
+    while offset < size {
+        if paging::map_user_page(base + offset, start + offset, false).is_err() {
+            return u64::MAX;
+        }
+        offset += paging::PAGE_SIZE;
+    }
+    size
+}
 
 #[repr(C)]
 struct UserFbInfo {
@@ -120,6 +149,7 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_SERVICE_LOOKUP => sys_service_lookup(frame.rdi, frame.rsi as usize),
         SYS_SYSINFO => sys_sysinfo(frame.rdi),
         SYS_TASKS => sys_tasks(frame.rdi, frame.rsi as usize),
+        SYS_MODULE_MAP => sys_module_map(frame.rdi),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()

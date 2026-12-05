@@ -32,7 +32,10 @@ graphical environment.
 - Start menu with **Larper terminal**, **About larper**, and **Exit to kernel**
 - Floating About window: draggable, closable, and resizable from its lower-right
   grip; the Start menu is a second floating layer
-- Userspace terminal with `help`, `echo`, `start`, `about`, `clear`, and `exit`
+- Userspace terminal with `help`, `echo`, `start`, `chess`, `about`, `clear`, and `exit`
+- Windowed chess app with original pixel-art pieces and board, click-to-move,
+  castling, en passant, queen promotion, check/checkmate/stalemate detection,
+  New/Level controls, and an 8-level alpha-beta engine
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -113,9 +116,23 @@ The first screen is the userspace environment.  Type into the terminal:
 | `clear` | clear the terminal log |
 | `exit` | leave the desktop and return to the kernel shell |
 
-The **Start** button opens a menu with the same terminal, About, and
+The **Start** button opens a menu with terminal, Chess, About, and
 Exit-to-kernel actions.  Click and drag the About title bar to move it, drag the
 lower-right grip to resize it, and click its `X` to close it.
+
+### Chess
+
+![larper chess](docs/chess.png)
+
+Open **Chess** from the desktop icon, the Start menu, or the terminal command
+`chess`.  Click a piece, then a highlighted destination square.  The native
+engine replies immediately.  **New** resets the position; **Level** cycles
+through 1-8 (random, greedy, then depth-limited alpha-beta); `Esc` closes the
+window.  The pieces and board are original Larper assets.
+
+The engine is not Stockfish.  A real Stockfish port needs a C++17 runtime,
+threads, POSIX file access, and NNUE weights; that remains a separate runtime
+port.  The chess UI and engine boundary are in place for it.
 
 ## Kernel shell fallback
 
@@ -150,6 +167,7 @@ src/
   process.rs        per-process ELF loader and address-space lifetime
   job.rs            background user-process job and address-space reaping
   user_worker.rs    background ring-3 worker source (compiled by build.rs)
+  chess_ui.rs       original chess board, rules, perft, and level engine
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -190,6 +208,10 @@ scripts/             build, USB image, run, test
   in `job.rs`; when its scheduler task exits, the next shell poll frees its
   data frames and page tables.  There is no userland `fork`/`exec`, IPC, or
   window server yet, and only one background job is tracked at a time.
+- The chess engine is an original depth-limited alpha-beta search with
+  material and piece-square evaluation.  It supports castling, en passant, and
+  queen promotion; underpromotion, repetition draws, and the fifty-move rule
+  are not implemented yet.  Stockfish is not linked.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -238,6 +260,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - `kill <worker>` and a fresh `uspawn` reaping and recreating its address space
 - Desktop relaunch after a sync `ring3` run, with the same worker still active
 - `sleep 300` blocking the shell for 30 PIT ticks while workers keep running
+- Chess perft: start 4 ply = 197281, Kiwipete 3 ply = 97862, en-passant
+  position 4 ply = 43238
+- Windowed chess: click-to-move, AI reply at levels 3/5/8, New/Level controls,
+  drag and close
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

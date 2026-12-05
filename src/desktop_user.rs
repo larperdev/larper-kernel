@@ -1,6 +1,12 @@
 #![no_std]
 #![no_main]
 
+mod chess_ui;
+
+use chess_ui::{
+    ChessGame, BOARD_SIZE, BOARD_X, BOARD_Y, CHESS_HEIGHT, CHESS_WIDTH, LEVEL_BUTTON, NEW_BUTTON,
+    SQUARE, STATUS_Y,
+};
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
@@ -50,7 +56,7 @@ const ABOUT_MAX_HEIGHT: usize = 400;
 const ABOUT_MIN_WIDTH: usize = 300;
 const ABOUT_MIN_HEIGHT: usize = 160;
 const MENU_WIDTH: usize = 200;
-const MENU_HEIGHT: usize = 180;
+const MENU_HEIGHT: usize = 228;
 const SHADOW: usize = 3;
 
 struct StaticCell<T>(UnsafeCell<T>);
@@ -446,6 +452,16 @@ struct TerminalWindow {
     grab_y: usize,
 }
 
+struct ChessWindow {
+    visible: bool,
+    x: usize,
+    y: usize,
+    dragging: bool,
+    grab_x: usize,
+    grab_y: usize,
+    game: ChessGame,
+}
+
 struct Menu {
     visible: bool,
     x: usize,
@@ -460,6 +476,7 @@ struct Desktop {
     line_length: usize,
     terminal: TerminalWindow,
     about: About,
+    chess: ChessWindow,
     menu: Menu,
     last_buttons: u8,
     last_second: u64,
@@ -473,6 +490,7 @@ impl Desktop {
         let cursor_y = screen.height / 2;
         let terminal_width = screen.width.saturating_sub(160).min(900);
         let terminal_height = screen.height.saturating_sub(140).min(560);
+        let chess_x = screen.width.saturating_sub(CHESS_WIDTH) / 2;
         let terminal = TerminalWindow {
             x: (screen.width.saturating_sub(terminal_width)) / 2,
             y: 20,
@@ -491,6 +509,15 @@ impl Desktop {
             line_length: 0,
             terminal,
             about: About::new(),
+            chess: ChessWindow {
+                visible: false,
+                x: chess_x,
+                y: 60,
+                dragging: false,
+                grab_x: 0,
+                grab_y: 0,
+                game: ChessGame::new(),
+            },
             menu: Menu {
                 visible: false,
                 x: 4,
@@ -514,8 +541,8 @@ impl Desktop {
 
         loop {
             let ticks = unsafe { syscall(SYS_TICKS, 0, 0, 0) };
-            if ticks / 1000 != self.last_second {
-                self.last_second = ticks / 1000;
+            if ticks / 100 != self.last_second {
+                self.last_second = ticks / 100;
                 self.cursor.hide(&self.screen);
                 self.draw_taskbar();
                 self.cursor.show(&self.screen);
@@ -523,7 +550,9 @@ impl Desktop {
             if ticks / 50 != self.last_blink {
                 self.last_blink = ticks / 50;
                 self.cursor_blink = !self.cursor_blink;
-                self.draw_terminal_cursor();
+                if !self.chess.visible && !self.about.visible && !self.menu.visible {
+                    self.draw_terminal_cursor();
+                }
             }
 
             let key = unsafe { syscall(SYS_KEY, 0, 0, 0) };
@@ -570,10 +599,25 @@ impl Desktop {
                 self.close_menu();
             } else if self.about.visible {
                 self.hide_about();
+            } else if self.chess.visible {
+                self.hide_chess();
             }
             return;
         }
-        if self.menu.visible || self.about.visible {
+        if self.menu.visible || self.about.visible || self.chess.visible {
+            if self.chess.visible {
+                match key {
+                    b'n' | b'N' => {
+                        self.chess.game.reset();
+                        self.redraw_chess();
+                    }
+                    b'l' | b'L' => {
+                        self.chess.game.next_level();
+                        self.redraw_chess();
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
         match key {
@@ -585,7 +629,7 @@ impl Desktop {
                 self.line_length = 0;
                 self.clear_input_row();
                 self.execute_line(&command[..length]);
-                if !self.about.visible && !self.menu.visible {
+                if !self.about.visible && !self.menu.visible && !self.chess.visible {
                     self.redraw_terminal();
                 }
                 self.cursor.show(&self.screen);
@@ -607,13 +651,15 @@ impl Desktop {
 
     fn execute_line(&mut self, line: &[u8]) {
         if line == b"help" {
-            self.log.push(b"help  echo  start  about  clear  exit");
+            self.log.push(b"help  echo  start  chess  about  clear  exit");
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
             unsafe { syscall(SYS_EXIT, 0, 0, 0) };
         } else if line == b"about" {
             self.open_about();
+        } else if line == b"chess" {
+            self.open_chess();
         } else if line == b"start" {
             self.open_menu();
         } else if let Some(text) = line.strip_prefix(b"echo ") {
@@ -668,6 +714,7 @@ impl Desktop {
         if !left {
             self.about.dragging = false;
             self.about.resizing = false;
+            self.chess.dragging = false;
             self.terminal.dragging = false;
             self.terminal.resizing = false;
         }
@@ -692,6 +739,11 @@ impl Desktop {
             let height = self.cursor.y.saturating_sub(self.about.y) + 4;
             self.resize_about(width, height);
         }
+        if self.chess.dragging && left {
+            let x = self.cursor.x.saturating_sub(self.chess.grab_x);
+            let y = self.cursor.y.saturating_sub(self.chess.grab_y);
+            self.move_chess(x, y);
+        }
 
         self.last_buttons = buttons;
     }
@@ -703,8 +755,11 @@ impl Desktop {
                     self.close_menu();
                 } else if y >= self.menu.y + 100 && y < self.menu.y + 124 {
                     self.close_menu();
-                    self.open_about();
+                    self.open_chess();
                 } else if y >= self.menu.y + 148 && y < self.menu.y + 172 {
+                    self.close_menu();
+                    self.open_about();
+                } else if y >= self.menu.y + 196 && y < self.menu.y + 220 {
                     unsafe { syscall(SYS_EXIT, 0, 0, 0) };
                 }
             } else {
@@ -715,6 +770,36 @@ impl Desktop {
 
         if inside(x, y, 4, self.screen.height - 32 + 4, 62, 24) {
             self.open_menu();
+            return true;
+        }
+
+        if self.chess.visible {
+            if inside(
+                x,
+                y,
+                self.chess.x + CHESS_WIDTH - 24,
+                self.chess.y + 5,
+                16,
+                14,
+            ) {
+                self.hide_chess();
+                return true;
+            }
+            if inside(x, y, self.chess.x, self.chess.y, CHESS_WIDTH, 24) {
+                self.chess.dragging = true;
+                self.chess.grab_x = x.saturating_sub(self.chess.x);
+                self.chess.grab_y = y.saturating_sub(self.chess.y);
+                return true;
+            }
+            if inside(x, y, self.chess.x, self.chess.y, CHESS_WIDTH, CHESS_HEIGHT) {
+                self.chess_click(x, y);
+                return true;
+            }
+            return true;
+        }
+
+        if inside(x, y, 4, 216, 72, 52) {
+            self.open_chess();
             return true;
         }
 
@@ -822,6 +907,145 @@ impl Desktop {
         self.cursor.show(&self.screen);
     }
 
+    fn draw_chess_window(&self) {
+        if !self.chess.visible {
+            return;
+        }
+        let screen = &self.screen;
+        let x = self.chess.x;
+        let y = self.chess.y;
+        screen.fill(x + 3, y + 3, CHESS_WIDTH, CHESS_HEIGHT, 0x005050);
+        screen.bevel(x, y, CHESS_WIDTH, CHESS_HEIGHT, WINDOW, true);
+        for px in 0..CHESS_WIDTH.saturating_sub(6) {
+            let t = ((px * 255) / CHESS_WIDTH.max(1)) as u32;
+            let r = lerp((TITLE_LEFT >> 16) & 0xFF, (TITLE_RIGHT >> 16) & 0xFF, t);
+            let g = lerp((TITLE_LEFT >> 8) & 0xFF, (TITLE_RIGHT >> 8) & 0xFF, t);
+            let b = lerp(TITLE_LEFT & 0xFF, TITLE_RIGHT & 0xFF, t);
+            screen.fill(x + 3 + px, y + 3, 1, 22, (r << 16) | (g << 8) | b);
+        }
+        screen.fill(x + 6, y + 7, 12, 12, BLACK);
+        screen.fill(x + 8, y + 9, 8, 8, GOLD);
+        screen.fill(x + 8, y + 9, 4, 4, 0x000080);
+        screen.fill(x + 12, y + 13, 4, 4, 0x000080);
+        screen.text(x + 24, y + 5, b"larper chess", TITLE_TEXT);
+        screen.bevel(x + CHESS_WIDTH - 24, y + 5, 16, 14, WINDOW, true);
+        screen.text(x + CHESS_WIDTH - 20, y + 3, b"x", BLACK);
+
+        let (nx, ny, nw, nh) = NEW_BUTTON;
+        screen.bevel(x + nx, y + ny, nw, nh, WINDOW, true);
+        screen.text(x + nx + 8, y + ny + 3, b"New", BLACK);
+        let (lx, ly, lw, lh) = LEVEL_BUTTON;
+        screen.bevel(x + lx, y + ly, lw, lh, WINDOW, true);
+        screen.text(x + lx + 3, y + ly + 3, b"Level", BLACK);
+        let mut level = [0u8; 1];
+        level[0] = b'0' + self.chess.game.level();
+        screen.text(x + lx + lw + 8, y + ly + 3, &level, BLACK);
+
+        self.chess
+            .game
+            .draw(screen, x + BOARD_X, y + BOARD_Y);
+        screen.text(x + 10, y + STATUS_Y, self.chess.game.status(), BLACK);
+    }
+
+    fn repaint_with_chess(&mut self) {
+        self.cursor.hide(&self.screen);
+        self.draw_desktop();
+        self.redraw_terminal();
+        self.draw_chess_window();
+        self.cursor.hide(&self.screen);
+        self.cursor.show(&self.screen);
+    }
+
+    fn open_chess(&mut self) {
+        if self.chess.visible {
+            return;
+        }
+        if self.about.visible {
+            self.hide_about();
+        }
+        if self.menu.visible {
+            self.close_menu();
+        }
+        self.chess.visible = true;
+        let max_x = self
+            .screen
+            .width
+            .saturating_sub(CHESS_WIDTH + 8);
+        let max_y = self
+            .screen
+            .height
+            .saturating_sub(32 + CHESS_HEIGHT + 8);
+        self.chess.x = self.chess.x.min(max_x).max(8);
+        self.chess.y = self.chess.y.min(max_y).max(8);
+        self.repaint_with_chess();
+    }
+
+    fn hide_chess(&mut self) {
+        if !self.chess.visible {
+            return;
+        }
+        self.chess.visible = false;
+        self.cursor.hide(&self.screen);
+        self.draw_desktop();
+        self.redraw_terminal();
+        self.cursor.hide(&self.screen);
+        self.cursor.show(&self.screen);
+    }
+
+    fn redraw_chess(&mut self) {
+        self.cursor.hide(&self.screen);
+        self.draw_chess_window();
+        self.cursor.show(&self.screen);
+    }
+
+    fn move_chess(&mut self, x: usize, y: usize) {
+        let max_x = self
+            .screen
+            .width
+            .saturating_sub(CHESS_WIDTH + 8);
+        let max_y = self
+            .screen
+            .height
+            .saturating_sub(32 + CHESS_HEIGHT + 8);
+        let x = x.min(max_x).max(8);
+        let y = y.min(max_y).max(8);
+        if x == self.chess.x && y == self.chess.y {
+            return;
+        }
+        self.chess.x = x;
+        self.chess.y = y;
+        self.repaint_with_chess();
+    }
+
+    fn chess_click(&mut self, x: usize, y: usize) {
+        let local_x = x.saturating_sub(self.chess.x);
+        let local_y = y.saturating_sub(self.chess.y);
+        let (nx, ny, nw, nh) = NEW_BUTTON;
+        if inside(local_x, local_y, nx, ny, nw, nh) {
+            self.chess.game.reset();
+            self.redraw_chess();
+            return;
+        }
+        let (lx, ly, lw, lh) = LEVEL_BUTTON;
+        if inside(local_x, local_y, lx, ly, lw, lh) {
+            self.chess.game.next_level();
+            self.redraw_chess();
+            return;
+        }
+        if local_x >= BOARD_X
+            && local_x < BOARD_X + BOARD_SIZE
+            && local_y >= BOARD_Y
+            && local_y < BOARD_Y + BOARD_SIZE
+        {
+            let column = (local_x - BOARD_X) / SQUARE;
+            let row = (local_y - BOARD_Y) / SQUARE;
+            let square = (row * 8 + column) as u8;
+            if self.chess.game.click(square) {
+                self.redraw_chess();
+            }
+        }
+    }
+
     fn draw_desktop(&mut self) {
         self.cursor.hide(&self.screen);
         self.screen.fill(0, 0, self.screen.width, self.screen.height, DESKTOP);
@@ -843,6 +1067,17 @@ impl Desktop {
         screen.fill(8, 156, 32, 24, WINDOW);
         screen.fill(10, 159, 28, 18, BLACK);
         screen.text(12, 186, b"Terminal", LIGHT);
+        screen.fill(8, 222, 32, 24, WINDOW);
+        screen.fill(10, 224, 28, 20, 0xF0D9B5);
+        for row in 0..4 {
+            for column in 0..4 {
+                if (row + column) % 2 == 0 {
+                    screen.fill(10 + column * 7, 224 + row * 5, 7, 5, DARK);
+                }
+            }
+        }
+        screen.fill(20, 230, 8, 10, GOLD);
+        screen.text(12, 252, b"Chess", LIGHT);
     }
 
     fn draw_terminal_frame(&mut self) {
@@ -956,7 +1191,7 @@ impl Desktop {
         screen.fill(78, y + 9, 12, 12, BLACK);
         screen.fill(80, y + 11, 8, 8, 0x00A8A8);
         screen.text(96, y + 8, b"larper terminal", BLACK);
-        let ticks = unsafe { syscall(SYS_TICKS, 0, 0, 0) } / 1000;
+        let ticks = unsafe { syscall(SYS_TICKS, 0, 0, 0) } / 100;
         let clock_x = screen.width - 66;
         screen.bevel(clock_x, y + 4, 62, 24, WINDOW, false);
         let mut clock = [0u8; 5];
@@ -1000,7 +1235,7 @@ impl Desktop {
             unsafe { &*MENU_SAVE.get() },
         );
         self.menu.visible = false;
-        if !self.about.visible {
+        if !self.about.visible && !self.chess.visible {
             self.redraw_terminal();
         }
         self.cursor.show(&self.screen);
@@ -1017,15 +1252,20 @@ impl Desktop {
             screen.glyph(x + 8, y + 22 + index * FONT_HEIGHT, *letter, 0xFFFFFF);
         }
         screen.text(x + 34, y + 52, b"Larper terminal", BLACK);
-        screen.text(x + 34, y + 100, b"About larper", BLACK);
-        screen.text(x + 34, y + 148, b"Exit to kernel", BLACK);
+        screen.text(x + 34, y + 100, b"Chess", BLACK);
+        screen.text(x + 34, y + 148, b"About larper", BLACK);
+        screen.text(x + 34, y + 196, b"Exit to kernel", BLACK);
         screen.fill(x + 34, y + 76, MENU_WIDTH - 42, 1, MID);
         screen.fill(x + 34, y + 124, MENU_WIDTH - 42, 1, MID);
+        screen.fill(x + 34, y + 172, MENU_WIDTH - 42, 1, MID);
     }
 
     fn open_about(&mut self) {
         if self.about.visible {
             return;
+        }
+        if self.chess.visible {
+            self.hide_chess();
         }
         self.cursor.hide(&self.screen);
         self.about.x = (self.screen.width.saturating_sub(self.about.width)) / 2;
@@ -1055,7 +1295,7 @@ impl Desktop {
             unsafe { &*ABOUT_SAVE.get() },
         );
         self.about.visible = false;
-        if !self.menu.visible {
+        if !self.menu.visible && !self.chess.visible {
             self.redraw_terminal();
         }
         self.cursor.show(&self.screen);

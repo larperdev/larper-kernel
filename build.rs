@@ -33,6 +33,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=src/desktop_user.rs");
     println!("cargo:rerun-if-changed=src/user_worker.rs");
+    println!("cargo:rerun-if-changed=src/chess_ui.rs");
     println!("cargo:rerun-if-changed=userspace.ld");
     println!("cargo:rerun-if-changed=src/font8x16.bin");
 }

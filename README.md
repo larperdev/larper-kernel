@@ -55,8 +55,9 @@ graphical environment.
 - Actual Stockfish 17 move-generation core vendored under GPLv3, with a
   `Position::set_start()` port; it runs in ring 3 and passes perft
 - Stockfish 17 search core (`search`, `movepick`, `tt`, `timeman`, `score`)
-  running single-threaded in ring 3 through a minimal synchronous NUMA/thread
-  port; `sfsearch` reports depth 1-6 and a best move
+  running in ring 3 through a ported NUMA/thread layer.  The `sfsearch`
+  bench harness is deliberately single-threaded; the engine service uses the
+  shared-address-space ThreadPool on the APs
 - Real NNUE evaluation: the 132 MiB net is loaded as a Multiboot module,
   mapped read-only into the search process, and parsed into the in-process
   network (142 MiB) without copying the file
@@ -284,9 +285,10 @@ src/
   ipc.c             C IPC client
   stockfish_perft.cpp  Stockfish core perft harness
   stockfish.rs      Stockfish perft launcher
-  stockfish_search.cpp Stockfish search-core harness (material eval)
+  stockfish_search.cpp Stockfish NNUE bench harness
+  stockfish_engine.cpp persistent engine service
   stockfish_search.rs  Search-core launcher
-  sf_port.cpp       single-thread NUMA/thread/options/eval port layer
+  sf_port.cpp       shared-address-space NUMA/thread/options/eval port
   sf_network_port.cpp  memory-backed NNUE loader and evaluator
 third_party/stockfish/  vendored Stockfish source (GPLv3)
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
@@ -326,7 +328,8 @@ scripts/             build, USB image, run, test
   uses this for multicore search.  mmap and file descriptors remain
   CPU-0-only, and AP task slots are not reaped yet (16 slots).
 - The syscall/scheduler ownership on CPU 0 is still the original single-CPU
-  path; IPIs, IOAPIC routing, and unified cross-CPU process state are next.
+  path.  A vector-65 reschedule IPI wakes parked AP workers; IOAPIC routing
+  and unified cross-CPU process state are next.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
   is switched with the task, so a 100 Hz timer interrupt in ring 3 can
   preempt the desktop, run a kernel thread or another user process, and

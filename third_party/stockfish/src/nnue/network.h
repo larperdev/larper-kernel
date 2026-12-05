@@ -18,6 +18,21 @@
 
 #ifndef NETWORK_H_INCLUDED
 #define NETWORK_H_INCLUDED
+#if defined(LARPER_SF_PORT)
+#include <array>
+#include <cstdint>
+
+namespace Stockfish::Eval::NNUE {
+
+struct Network {
+    struct FeatureTransformerStub {
+        std::array<std::int16_t, 256> biases{};
+    } featureTransformer;
+};
+
+}  // namespace Stockfish::Eval::NNUE
+
+#else
 
 #include <functional>
 #include <iostream>
@@ -123,4 +138,5 @@ struct std::hash<Stockfish::Eval::NNUE::Network> {
     }
 };
 
+#endif // LARPER_SF_PORT
 #endif

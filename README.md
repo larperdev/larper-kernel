@@ -54,6 +54,9 @@ graphical environment.
   to userland; idle ticks make the CPU percentage meaningful
 - Actual Stockfish 17 move-generation core vendored under GPLv3, with a
   `Position::set_start()` port; it runs in ring 3 and passes perft
+- Stockfish 17 search core (`search`, `movepick`, `tt`, `timeman`, `score`)
+  running single-threaded in ring 3 through a minimal synchronous NUMA/thread
+  port; `sfsearch` reports depth 1-6 and a best move
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -240,6 +243,9 @@ src/
   ipc.c             C IPC client
   stockfish_perft.cpp  Stockfish core perft harness
   stockfish.rs      Stockfish perft launcher
+  stockfish_search.cpp Stockfish search-core harness (material eval)
+  stockfish_search.rs  Search-core launcher
+  sf_port.cpp       single-thread NUMA/thread/options/eval port layer
 third_party/stockfish/  vendored Stockfish source (GPLv3)
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
@@ -303,12 +309,16 @@ scripts/             build, USB image, run, test
 - Each user task has a small file-descriptor table over the volatile ramfs.
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
-- The Stockfish integration currently runs the real Stockfish 17 position,
-  bitboard, attack, and move-generation code.  A `set_start()` method bypasses
-  FEN/sstream/UCI, UCI/iostream/fen functions were removed for this build, and
-  the code is linked with `--gc-sections`.  The search, threads, chrono, and
-  NNUE evaluation are not ported yet.  The default NNUE net is 132 MiB, so it
-  needs a file-backed/shared-memory mapping rather than an embedded array.
+- The Stockfish integration runs the real Stockfish 17 position, bitboard,
+  attack, move-generation, and search core.  The search port uses a
+  synchronous single-thread ThreadPool, minimal NUMA/options interfaces, and a
+  material evaluation stub; NNUE evaluation, real time management, FEN/move
+  input, and engine threads are not connected yet.  The default NNUE net is
+  132 MiB and will be mapped from a boot module or FAT32 file rather than an
+  embedded array.
+- The `sfsearch` harness is start-position-only and runs a fixed depth of 6.
+  It validates the Stockfish search traversal and output path, not playing
+  strength; `stockfish` still runs the separate perft check.
 - The btop dashboard asks the kernel for a `SysInfo` snapshot and up to 12
   task records.  `SYS_YIELD` counts time spent halted as idle, so the CPU
   percentage reflects actual work rather than time spent waiting for input.
@@ -428,6 +438,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - SMP user mode: `apuspawn` loads the worker ELF into three independent
   address spaces; each runs in ring 3 on its AP, receives ticks, and exits
   with status 7 after its 1500-tick loop; LAPIC ticks keep advancing
+- Stockfish search: `sfsearch` prints `stockfish 17 search core`, depth 1-6
+  info lines, `bestmove a2a3`, and exits with status 0
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

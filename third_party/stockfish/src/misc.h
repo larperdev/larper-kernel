@@ -147,6 +147,11 @@ void dbg_correl_of(i64 value1, i64 value2, int slot = 0);
 void dbg_print();
 void dbg_clear();
 
+#if defined(LARPER_SF_PORT)
+extern "C" long larper_now_ms();
+using TimePoint = i64;
+inline TimePoint now() { return larper_now_ms(); }
+#else
 using TimePoint = std::chrono::milliseconds::rep;  // A value in milliseconds
 static_assert(sizeof(TimePoint) == sizeof(i64), "TimePoint should be 64 bits");
 inline TimePoint now() {
@@ -154,6 +159,7 @@ inline TimePoint now() {
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+#endif
 
 inline std::vector<std::string_view> split(std::string_view s, std::string_view delimiter) {
     std::vector<std::string_view> res;

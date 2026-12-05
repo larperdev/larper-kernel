@@ -4,6 +4,7 @@
 //! process gets its own PML4 containing only the kernel identity-map entry, so
 //! every process can use the same virtual addresses without sharing pages.
 
+use alloc::vec::Vec;
 use core::ptr;
 
 use crate::memory::{frames, paging};
@@ -12,15 +13,13 @@ use crate::user;
 const USER_BASE: u64 = user::USER_CODE;
 const USER_LIMIT: u64 = USER_BASE + user::USER_SIZE;
 const STACK_BASE: u64 = USER_BASE + 0x0020_0000;
-const STACK_PAGES: usize = 8;
-const MAX_PAGES: usize = 512;
+const STACK_PAGES: usize = 1024;
 
 pub struct Image {
     pub root: u64,
     pub entry: u64,
     pub stack_top: u64,
-    mappings: [(u64, u64); MAX_PAGES],
-    count: usize,
+    mappings: Vec<(u64, u64)>,
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -41,16 +40,12 @@ fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
 }
 
 fn add_mapping(image: &mut Image, virt: u64, frame: u64) -> bool {
-    if image.count >= MAX_PAGES {
-        return false;
-    }
-    image.mappings[image.count] = (virt, frame);
-    image.count += 1;
+    image.mappings.push((virt, frame));
     true
 }
 
 fn cleanup(image: &Image) {
-    for &(_virt, frame) in image.mappings.iter().take(image.count) {
+    for &(_virt, frame) in image.mappings.iter() {
         frames::free_frame(frame);
     }
     paging::free_user_range(image.root, user::USER_HEAP, user::USER_HEAP_SIZE);
@@ -72,8 +67,7 @@ pub fn load(image: &[u8]) -> Option<Image> {
         root,
         entry,
         stack_top: STACK_BASE + (STACK_PAGES * paging::PAGE_SIZE as usize) as u64,
-        mappings: [(0, 0); MAX_PAGES],
-        count: 0,
+        mappings: Vec::new(),
     };
 
     for index in 0..phnum {

@@ -190,7 +190,11 @@ void TranspositionTable::resize(usize mbSize, ThreadPool& threads) {
 
     if (!table)
     {
+#if defined(LARPER_SF_PORT)
+        abort();
+#else
         std::cerr << "Failed to allocate " << mbSize << "MB for transposition table." << std::endl;
+#endif
         exit(EXIT_FAILURE);
     }
 

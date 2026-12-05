@@ -20,6 +20,36 @@
 
 #ifndef NNUE_ACCUMULATOR_H_INCLUDED
 #define NNUE_ACCUMULATOR_H_INCLUDED
+#if defined(LARPER_SF_PORT)
+#include <cstddef>
+
+#include "../position.h"
+#include "network.h"
+
+namespace Stockfish::Eval::NNUE {
+
+class AccumulatorStack {
+   public:
+    void reset() { dirties = Dirties{}; }
+    Dirties& push(const Position&) {
+        dirties = Dirties{};
+        return dirties;
+    }
+    void pop() {}
+    const auto& latest() const { return dirties; }
+
+   private:
+    Dirties dirties{};
+};
+
+struct AccumulatorCaches {
+    explicit AccumulatorCaches(const Network&) {}
+    void clear(const Network&) {}
+};
+
+}  // namespace Stockfish::Eval::NNUE
+
+#else
 
 #include <array>
 #include <cstddef>
@@ -141,4 +171,5 @@ class AccumulatorStack {
 
 }  // namespace Stockfish::Eval::NNUE
 
+#endif // LARPER_SF_PORT
 #endif  // NNUE_ACCUMULATOR_H_INCLUDED

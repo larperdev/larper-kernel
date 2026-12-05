@@ -18,6 +18,7 @@ use crate::sched;
 use crate::selftest;
 use crate::smp;
 use crate::stockfish;
+use crate::stockfish_search;
 use crate::ui;
 use crate::user;
 use crate::{print, println};
@@ -72,6 +73,7 @@ const COMMANDS: &[&str] = &[
     "echoserver",
     "ipc",
     "stockfish",
+    "sfsearch",
     "ring3",
     "user",
     "history",
@@ -396,6 +398,9 @@ fn execute(command: &str, history: &History) {
         }
         "ipc" => {
             ipc_app::run();
+        }
+        "sfsearch" => {
+            stockfish_search::run();
         }
         "stockfish" => {
             stockfish::run();
@@ -1100,6 +1105,7 @@ fn help() {
     println!("  echoserver        start the kernel echo IPC service");
     println!("  ipc               run the C IPC client against echo");
     println!("  stockfish         run the Stockfish core perft demo");
+    println!("  sfsearch          run the single-thread Stockfish 17 search core");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

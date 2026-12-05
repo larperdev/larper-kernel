@@ -18,6 +18,9 @@
 
 #ifndef UCIOPTION_H_INCLUDED
 #define UCIOPTION_H_INCLUDED
+#if defined(LARPER_SF_PORT)
+#include "ucioption_port.h"
+#else
 
 #include <functional>
 #include <iosfwd>
@@ -103,4 +106,5 @@ class OptionsMap {
 };
 
 }
+#endif // LARPER_SF_PORT
 #endif  // #ifndef UCIOPTION_H_INCLUDED

@@ -47,10 +47,13 @@
 #include "timeman.h"
 #include "tt.h"
 #include "types.h"
-#include "uci.h"
 #include "ucioption.h"
 
 namespace Stockfish {
+
+#if defined(LARPER_SF_PORT)
+std::string port_move(Move m);
+#endif
 
 inline int lmr_divisor(int depth) {
     int d = std::min(depth, 16);
@@ -176,7 +179,11 @@ Search::Worker::Worker(SharedState&                   sharedState,
                        usize                          numaTotalThreads,
                        NumaReplicatedAccessToken      token) :
     // Unpack the SharedState struct into member variables
+#if defined(LARPER_SF_PORT)
+    sharedHistory(sharedState.sharedHistories),
+#else
     sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
+#endif
     continuationHistory(sharedHistory.continuationHistory()),
     threadIdx(threadId),
     numaThreadIdx(numaThreadId),
@@ -216,7 +223,7 @@ void Search::Worker::start_searching() {
     {
         main_manager()->updates.onUpdateNoMoves(
           {0, {rootPos.checkers() ? -VALUE_MATE : VALUE_DRAW, rootPos}});
-        main_manager()->updates.onBestmove(UCIEngine::move(Move::none()), "");
+        main_manager()->updates.onBestmove(port_move(Move::none()), "");
         return;
     }
 
@@ -266,9 +273,9 @@ void Search::Worker::start_searching() {
     // In rare cases, output_pv() may change the ponder move through syzygy_extend_pv()
     std::string ponder;
     if (bestThread->rootMoves[0].pv.size() > 1)
-        ponder = UCIEngine::move(bestThread->rootMoves[0].pv[1], rootPos.is_chess960());
+        ponder = port_move(bestThread->rootMoves[0].pv[1]);
 
-    auto bestmove = UCIEngine::move(bestThread->rootMoves[0].pv[0], rootPos.is_chess960());
+    auto bestmove = port_move(bestThread->rootMoves[0].pv[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
 
@@ -1162,7 +1169,7 @@ moves_loop:  // When in check, search starts here
 
         if (rootNode && is_mainthread() && nodes > NODES_LIMIT_OUTPUT)
             main_manager()->updates.onIter(
-              {depth, UCIEngine::move(move, pos.is_chess960()), moveCount + pvIdx});
+              {depth, port_move(move), moveCount + pvIdx});
         if (PvNode)
             (ss + 1)->pv = nullptr;
 
@@ -2173,17 +2180,16 @@ void syzygy_extend_pv(const OptionsMap&         options,
                       Value&                    v,
                       const usize               multiPV) {
 
-    auto t_start      = std::chrono::steady_clock::now();
+    auto t_start      = now();
     int  moveOverhead = int(options["Move Overhead"]);
     bool rule50       = bool(options["Syzygy50MoveRule"]);
 
     // Do not use more than moveOverhead / 2 ms, if time management is active.
     // Under 'nodestime' the pos.do_move() calls come for free.
     auto time_abort = [&t_start, &moveOverhead, &limits, &multiPV]() -> bool {
-        auto t_end = std::chrono::steady_clock::now();
+        auto t_end = now();
         return !limits.npmsec && limits.use_time_management()
-            && 2 * multiPV * std::chrono::duration<double, std::milli>(t_end - t_start).count()
-                 >= moveOverhead;
+            && 2 * multiPV * double(t_end - t_start) >= moveOverhead;
     };
 
     if (time_abort())
@@ -2294,10 +2300,14 @@ void syzygy_extend_pv(const OptionsMap&         options,
         v = VALUE_DRAW;
 
     // Inform if we couldn't get a full extension in time
+#if !defined(LARPER_SF_PORT)
     if (time_abort())
         sync_cout
           << "info string Syzygy based PV extension requires more time, increase Move Overhead as needed."
           << sync_endl;
+#else
+    (void) time_abort;
+#endif
 }
 
 void SearchManager::output_pv(Search::Worker&           worker,
@@ -2335,13 +2345,13 @@ void SearchManager::output_pv(Search::Worker&           worker,
 
         std::string pv;
         for (Move m : usePreviousScore ? rootMoves[i].previousPV : rootMoves[i].pv)
-            pv += UCIEngine::move(m, pos.is_chess960()) + " ";
+            pv += port_move(m) + " ";
 
         // Remove last whitespace
         if (!pv.empty())
             pv.pop_back();
 
-        auto wdl = worker.options["UCI_ShowWDL"] ? UCIEngine::wdl(v, pos) : "";
+        std::string wdl;
 
         // Scores cannot be both exact and inexact
         assert(!(rootMoves[i].inexactLower && rootMoves[i].inexactUpper));

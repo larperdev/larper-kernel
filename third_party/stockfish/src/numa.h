@@ -18,6 +18,9 @@
 
 #ifndef NUMA_H_INCLUDED
 #define NUMA_H_INCLUDED
+#if defined(LARPER_SF_PORT)
+#include "numa_port.h"
+#else
 
 #include <algorithm>
 #include <cstdint>
@@ -1683,4 +1686,5 @@ inline const NumaConfig& NumaReplicatedBase::get_numa_config() const {
 }  // namespace Stockfish
 
 
+#endif // LARPER_SF_PORT
 #endif  // #ifndef NUMA_H_INCLUDED

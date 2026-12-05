@@ -18,6 +18,9 @@
 
 #ifndef THREAD_H_INCLUDED
 #define THREAD_H_INCLUDED
+#if defined(LARPER_SF_PORT)
+#include "thread_port.h"
+#else
 
 #include <atomic>
 #include <condition_variable>
@@ -178,4 +181,5 @@ class ThreadPool {
 
 }  // namespace Stockfish
 
+#endif // LARPER_SF_PORT
 #endif  // #ifndef THREAD_H_INCLUDED

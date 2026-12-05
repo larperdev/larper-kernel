@@ -30,6 +30,7 @@ mod selftest;
 mod shell;
 mod smp;
 mod stockfish;
+mod stockfish_search;
 mod sync;
 mod syscall;
 mod ui;

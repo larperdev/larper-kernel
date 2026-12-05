@@ -73,10 +73,14 @@ namespace Stockfish {
 
 constexpr usize HugePageSize = usize(1) << 30;
 
+#if defined(LARPER_SF_PORT)
+[[noreturn]] inline void report_failed_allocation(usize) { abort(); }
+#else
 [[noreturn]] inline void report_failed_allocation(usize bytes) {
     std::cerr << "Failed to allocate " << bytes << " bytes." << std::endl;
     std::exit(EXIT_FAILURE);
 }
+#endif
 
 void* std_aligned_alloc(usize alignment, usize size);
 void  std_aligned_free(void* ptr);

@@ -34,6 +34,7 @@ fn main() {
     build_ipc_app(&manifest, &out);
     build_stockfish(&manifest, &out);
     build_cpp_app(&manifest, &out);
+    build_stockfish_search(&manifest, &out);
 
     println!("cargo:rerun-if-changed=src/desktop_user.rs");
     println!("cargo:rerun-if-changed=src/user_worker.rs");
@@ -49,6 +50,9 @@ fn main() {
     println!("cargo:rerun-if-changed=third_party/stockfish/src/bitboard.cpp");
     println!("cargo:rerun-if-changed=third_party/stockfish/src/attacks.cpp");
     println!("cargo:rerun-if-changed=src/minicpp.cpp");
+    println!("cargo:rerun-if-changed=src/stockfish_search.cpp");
+    println!("cargo:rerun-if-changed=src/sf_port.cpp");
+    println!("cargo:rerun-if-changed=third_party/stockfish/src");
     println!("cargo:rerun-if-changed=src/hello_cpp.cpp");
     println!("cargo:rerun-if-changed=src/cpp_compat.h");
     println!("cargo:rerun-if-changed=userspace.ld");
@@ -257,6 +261,95 @@ fn build_ipc_app(manifest: &str, out: &Path) {
         .expect("failed to link the IPC app");
     if !status.success() {
         panic!("IPC app link failed");
+    }
+}
+
+fn build_stockfish_search(manifest: &str, out: &Path) {
+    let sources = [
+        ("third_party/stockfish/src/position.cpp", "sfs_position.o"),
+        ("third_party/stockfish/src/movegen.cpp", "sfs_movegen.o"),
+        ("third_party/stockfish/src/bitboard.cpp", "sfs_bitboard.o"),
+        ("third_party/stockfish/src/attacks.cpp", "sfs_attacks.o"),
+        ("third_party/stockfish/src/search.cpp", "sfs_search.o"),
+        ("third_party/stockfish/src/movepick.cpp", "sfs_movepick.o"),
+        ("third_party/stockfish/src/tt.cpp", "sfs_tt.o"),
+        ("third_party/stockfish/src/timeman.cpp", "sfs_timeman.o"),
+        ("third_party/stockfish/src/score.cpp", "sfs_score.o"),
+        ("src/sf_port.cpp", "sfs_port.o"),
+        ("src/stockfish_search.cpp", "sfs_main.o"),
+    ];
+    for (source, object) in sources {
+        let status = Command::new("g++")
+            .args([
+                "-c",
+                "-fno-builtin",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-fno-stack-protector",
+                "-fno-pic",
+                "-fno-pie",
+                "-fno-asynchronous-unwind-tables",
+                "-fno-unwind-tables",
+                "-mno-red-zone",
+                "-mcmodel=large",
+                "-O2",
+                "-std=c++17",
+                "-DLARPER_SF_PORT",
+                "-DNDEBUG",
+                "-ffunction-sections",
+                "-fdata-sections",
+                "-Wall",
+                "-Wextra",
+                "-I",
+                &format!("{manifest}/third_party/stockfish/src"),
+                "-I",
+                &format!("{manifest}/src"),
+                "-include",
+                &format!("{manifest}/src/cpp_compat.h"),
+                "-o",
+                out.join(object).to_str().expect("OUT_DIR path"),
+                &format!("{manifest}/{source}"),
+            ])
+            .status()
+            .expect("failed to run g++ for the Stockfish search port");
+        if !status.success() {
+            panic!("Stockfish search compilation failed for {source}");
+        }
+    }
+    let status = Command::new("ld")
+        .args([
+            "-m",
+            "elf_x86_64",
+            "-T",
+            &format!("{manifest}/userspace.ld"),
+            "-static",
+            "-nostdlib",
+            "-z",
+            "max-page-size=0x1000",
+            "--gc-sections",
+            "-o",
+            out.join("stockfish_search.elf")
+                .to_str()
+                .expect("OUT_DIR path"),
+            out.join("crt0.o").to_str().expect("OUT_DIR path"),
+            out.join("minic.o").to_str().expect("OUT_DIR path"),
+            out.join("minicpp.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_position.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_movegen.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_bitboard.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_attacks.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_search.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_movepick.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_tt.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_timeman.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_score.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_port.o").to_str().expect("OUT_DIR path"),
+            out.join("sfs_main.o").to_str().expect("OUT_DIR path"),
+        ])
+        .status()
+        .expect("failed to link the Stockfish search port");
+    if !status.success() {
+        panic!("Stockfish search link failed");
     }
 }
 

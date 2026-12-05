@@ -147,8 +147,12 @@ static size_t heap_size;
 
 void *malloc(size_t size) {
     if (!heap_base) {
-        heap_size = 1024 * 1024;
+        heap_size = 96 * 1024 * 1024;
         heap_base = mmap(heap_size);
+        if (!heap_base) {
+            heap_size = 1024 * 1024;
+            heap_base = mmap(heap_size);
+        }
         if (!heap_base)
             return 0;
         heap_used = 0;

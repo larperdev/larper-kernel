@@ -67,9 +67,16 @@ struct StateInfo {
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
+#if defined(LARPER_SF_PORT)
+struct PositionSetError {
+    std::string message;
+    explicit PositionSetError(std::string text) : message(std::move(text)) {}
+};
+#else
 struct PositionSetError: std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+#endif
 
 // Position class stores information regarding the board representation as
 // pieces, side to move, hash keys, castling info, etc. Important methods are

@@ -194,6 +194,24 @@ struct LimitsType {
 // The UCI stores the uci options, thread pool, and transposition table.
 // This struct is used to easily forward data to the Search::Worker class.
 struct SharedState {
+#if defined(LARPER_SF_PORT)
+    SharedState(const OptionsMap&                                        optionsMap,
+                ThreadPool&                                              threadPool,
+                TranspositionTable&                                      transpositionTable,
+                SharedHistories&                                         sharedHists,
+                const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& net) :
+        options(optionsMap),
+        threads(threadPool),
+        tt(transpositionTable),
+        sharedHistories(sharedHists),
+        network(net) {}
+
+    const OptionsMap&                                        options;
+    ThreadPool&                                              threads;
+    TranspositionTable&                                      tt;
+    SharedHistories&                                         sharedHistories;
+    const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
+#else
     SharedState(const OptionsMap&                                        optionsMap,
                 ThreadPool&                                              threadPool,
                 TranspositionTable&                                      transpositionTable,
@@ -210,6 +228,7 @@ struct SharedState {
     TranspositionTable&                                      tt;
     std::map<NumaIndex, SharedHistories>&                    sharedHistories;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
+#endif
 };
 
 class Worker;

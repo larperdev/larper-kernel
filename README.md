@@ -47,6 +47,11 @@ graphical environment.
 - Kernel message channels and a service registry: named services, fixed-size
   FIFO messages, ownership and close-on-exit; an isolated C client discovers
   the kernel `echo` service and exchanges messages with it
+- btop-style system dashboard in the terminal: live CPU load, a 48-sample
+  graph, memory usage, heap/ramfs stats, scheduler counters, and a task table
+  with kind/state/runtime/switches
+- `SYS_SYSINFO` and `SYS_TASKS` expose kernel memory, scheduler, and task data
+  to userland; idle ticks make the CPU percentage meaningful
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -124,13 +129,32 @@ The first screen is the userspace environment.  Type into the terminal:
 | `help` | list desktop commands |
 | `echo <text>` | append text to the terminal log |
 | `start` | open the Start menu |
+| `chess` | open the windowed chess app |
+| `btop` | open the live system dashboard |
 | `about` | open the floating About window |
 | `clear` | clear the terminal log |
 | `exit` | leave the desktop and return to the kernel shell |
 
-The **Start** button opens a menu with terminal, Chess, About, and
+The **Start** button opens a menu with terminal, Chess, Btop, About, and
 Exit-to-kernel actions.  Click and drag the About title bar to move it, drag the
 lower-right grip to resize it, and click its `X` to close it.
+
+### Btop
+
+![larper btop](docs/btop.png)
+
+Run `btop` in the terminal or choose **Start > Btop**.  The dashboard updates
+twice a second and shows:
+
+- CPU load and a 48-sample history graph
+- memory usage with free/used frame counts
+- kernel heap and ramfs usage
+- task, switch, preemption, and user-exit counters
+- a live task table with kind, state, runtime ticks, and switches
+
+Press `q` or `Esc` to return to the terminal.  This is a terminal mode, not a
+separate process yet; a windowed btop is a natural first client for the future
+window server.
 
 ### Chess
 
@@ -247,6 +271,9 @@ scripts/             build, USB image, run, test
 - Each user task has a small file-descriptor table over the volatile ramfs.
   `open` is read-only today; `read` advances a per-fd offset; `write` targets
   stdout/stderr; `close` releases the slot.
+- The btop dashboard asks the kernel for a `SysInfo` snapshot and up to 12
+  task records.  `SYS_YIELD` counts time spent halted as idle, so the CPU
+  percentage reflects actual work rather than time spent waiting for input.
 - The C++ demo uses the host libstdc++ headers with an explicit `std::string`
   instantiation and `bits/basic_string.tcc`, plus our `operator new/delete`
   and throw stubs.  This proves the header-heavy STL path.  It is not a full
@@ -338,6 +365,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - IPC: `ipc` before the server reports service-not-found; after `echoserver`
   it receives `ipc reply: ping from C`, exits 0, and `ps` shows the echo
   service blocked
+- Btop: 100% CPU while a worker runs, 63% long-run average, five tasks
+  (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
+  and ring-3 preemption counters
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

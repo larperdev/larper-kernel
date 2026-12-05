@@ -11,6 +11,7 @@
 //! later resume the user context with iretq.
 
 use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{cpu, gdt, interrupts, pit};
 use crate::ipc;
@@ -180,6 +181,7 @@ impl TaskInfo {
 #[derive(Clone, Copy)]
 pub struct Stats {
     pub tasks: usize,
+    pub idle_ticks: u64,
     pub switches: u64,
     pub preemptions: u64,
     pub timer_ticks: u64,
@@ -230,6 +232,7 @@ impl Scheduler {
 }
 
 static SCHEDULER: SyncUnsafeCell<Scheduler> = SyncUnsafeCell::new(Scheduler::new());
+static IDLE_TICKS: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
     fn task_switch(old_rsp: *mut u64, new_rsp: u64, old_fx: *mut u8, new_fx: *const u8);
@@ -497,6 +500,10 @@ pub fn task_finished(id: u64) -> bool {
         interrupts::enable();
     }
     finished
+}
+
+pub fn note_idle(ticks: u64) {
+    IDLE_TICKS.fetch_add(ticks, Ordering::Relaxed);
 }
 
 pub fn current_id() -> u64 {
@@ -962,6 +969,7 @@ pub fn stats() -> Stats {
         }
         Stats {
             tasks,
+            idle_ticks: IDLE_TICKS.load(Ordering::Relaxed),
             switches: (*sched).switches,
             preemptions: (*sched).preemptions,
             timer_ticks: (*sched).timer_ticks,

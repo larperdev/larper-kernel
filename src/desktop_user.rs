@@ -16,6 +16,8 @@ const SYS_FB_INFO: u64 = 5;
 const SYS_KEY: u64 = 6;
 const SYS_MOUSE: u64 = 7;
 const SYS_YIELD: u64 = 8;
+const SYS_SYSINFO: u64 = 21;
+const SYS_TASKS: u64 = 22;
 
 const DESKTOP: u32 = 0x008080;
 const WINDOW: u32 = 0xC0C0C0;
@@ -56,7 +58,7 @@ const ABOUT_MAX_HEIGHT: usize = 400;
 const ABOUT_MIN_WIDTH: usize = 300;
 const ABOUT_MIN_HEIGHT: usize = 160;
 const MENU_WIDTH: usize = 200;
-const MENU_HEIGHT: usize = 228;
+const MENU_HEIGHT: usize = 276;
 const SHADOW: usize = 3;
 
 struct StaticCell<T>(UnsafeCell<T>);
@@ -120,6 +122,79 @@ struct MouseInfo {
     press_dx: i32,
     press_dy: i32,
     pressed: u32,
+}
+
+const BTOP_SAMPLES: usize = 48;
+const BTOP_TASKS: usize = 12;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SysInfo {
+    ticks: u64,
+    idle_ticks: u64,
+    cpu_permille: u64,
+    free_frames: u64,
+    total_frames: u64,
+    heap_free: u64,
+    heap_size: u64,
+    tasks: u64,
+    switches: u64,
+    preemptions: u64,
+    user_preemptions: u64,
+    user_exits: u64,
+    ramfs_files: u64,
+    ramfs_used: u64,
+    ramfs_total: u64,
+}
+
+impl SysInfo {
+    const fn zero() -> Self {
+        Self {
+            ticks: 0,
+            idle_ticks: 0,
+            cpu_permille: 0,
+            free_frames: 0,
+            total_frames: 0,
+            heap_free: 0,
+            heap_size: 0,
+            tasks: 0,
+            switches: 0,
+            preemptions: 0,
+            user_preemptions: 0,
+            user_exits: 0,
+            ramfs_files: 0,
+            ramfs_used: 0,
+            ramfs_total: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BtopTask {
+    id: u64,
+    name: [u8; 16],
+    name_len: u32,
+    kind: u32,
+    state: u32,
+    reserved: u32,
+    runtime_ticks: u64,
+    switches: u64,
+}
+
+impl BtopTask {
+    const fn empty() -> Self {
+        Self {
+            id: 0,
+            name: [0; 16],
+            name_len: 0,
+            kind: 0,
+            state: 0,
+            reserved: 0,
+            runtime_ticks: 0,
+            switches: 0,
+        }
+    }
 }
 
 struct Screen {
@@ -478,6 +553,15 @@ struct Desktop {
     about: About,
     chess: ChessWindow,
     menu: Menu,
+    btop: bool,
+    btop_last_update: u64,
+    btop_last_ticks: u64,
+    btop_last_idle: u64,
+    btop_load: [u8; BTOP_SAMPLES],
+    btop_load_index: usize,
+    btop_info: SysInfo,
+    btop_tasks: [BtopTask; BTOP_TASKS],
+    btop_task_count: usize,
     last_buttons: u8,
     last_second: u64,
     last_blink: u64,
@@ -523,6 +607,15 @@ impl Desktop {
                 x: 4,
                 y: 0,
             },
+            btop: false,
+            btop_last_update: u64::MAX,
+            btop_last_ticks: 0,
+            btop_last_idle: 0,
+            btop_load: [0; BTOP_SAMPLES],
+            btop_load_index: 0,
+            btop_info: SysInfo::zero(),
+            btop_tasks: [BtopTask::empty(); BTOP_TASKS],
+            btop_task_count: 0,
             last_buttons: 0,
             last_second: u64::MAX,
             last_blink: 0,
@@ -547,10 +640,18 @@ impl Desktop {
                 self.draw_taskbar();
                 self.cursor.show(&self.screen);
             }
+            if self.btop && ticks / 50 != self.btop_last_update {
+                self.btop_last_update = ticks / 50;
+                self.update_btop();
+            }
             if ticks / 50 != self.last_blink {
                 self.last_blink = ticks / 50;
                 self.cursor_blink = !self.cursor_blink;
-                if !self.chess.visible && !self.about.visible && !self.menu.visible {
+                if !self.btop
+                    && !self.chess.visible
+                    && !self.about.visible
+                    && !self.menu.visible
+                {
                     self.draw_terminal_cursor();
                 }
             }
@@ -601,6 +702,16 @@ impl Desktop {
                 self.hide_about();
             } else if self.chess.visible {
                 self.hide_chess();
+            } else if self.btop {
+                self.close_btop();
+            }
+            return;
+        }
+        if self.btop {
+            match key {
+                b'q' | b'Q' => self.close_btop(),
+                b'r' | b'R' => self.update_btop(),
+                _ => {}
             }
             return;
         }
@@ -651,7 +762,7 @@ impl Desktop {
 
     fn execute_line(&mut self, line: &[u8]) {
         if line == b"help" {
-            self.log.push(b"help  echo  start  chess  about  clear  exit");
+            self.log.push(b"help  echo  start  chess  btop  about  clear  exit");
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
@@ -660,6 +771,8 @@ impl Desktop {
             self.open_about();
         } else if line == b"chess" {
             self.open_chess();
+        } else if line == b"btop" {
+            self.open_btop();
         } else if line == b"start" {
             self.open_menu();
         } else if let Some(text) = line.strip_prefix(b"echo ") {
@@ -758,8 +871,11 @@ impl Desktop {
                     self.open_chess();
                 } else if y >= self.menu.y + 148 && y < self.menu.y + 172 {
                     self.close_menu();
-                    self.open_about();
+                    self.open_btop();
                 } else if y >= self.menu.y + 196 && y < self.menu.y + 220 {
+                    self.close_menu();
+                    self.open_about();
+                } else if y >= self.menu.y + 244 && y < self.menu.y + 268 {
                     unsafe { syscall(SYS_EXIT, 0, 0, 0) };
                 }
             } else {
@@ -960,6 +1076,9 @@ impl Desktop {
         if self.chess.visible {
             return;
         }
+        if self.btop {
+            self.close_btop();
+        }
         if self.about.visible {
             self.hide_about();
         }
@@ -1046,6 +1165,275 @@ impl Desktop {
         }
     }
 
+    fn open_btop(&mut self) {
+        if self.btop {
+            return;
+        }
+        if self.chess.visible {
+            self.hide_chess();
+        }
+        if self.about.visible {
+            self.hide_about();
+        }
+        if self.menu.visible {
+            self.close_menu();
+        }
+        self.btop = true;
+        self.btop_last_update = u64::MAX;
+        self.btop_last_ticks = 0;
+        self.btop_last_idle = 0;
+        self.btop_load = [0; BTOP_SAMPLES];
+        self.btop_load_index = 0;
+        self.line_length = 0;
+        self.cursor.hide(&self.screen);
+        self.draw_desktop();
+        self.update_btop();
+        self.cursor.show(&self.screen);
+    }
+
+    fn close_btop(&mut self) {
+        if !self.btop {
+            return;
+        }
+        self.btop = false;
+        self.cursor.hide(&self.screen);
+        self.draw_desktop();
+        self.redraw_terminal();
+        self.cursor.show(&self.screen);
+    }
+
+    fn update_btop(&mut self) {
+        let mut info = SysInfo::zero();
+        let status = unsafe {
+            syscall(
+                SYS_SYSINFO,
+                &mut info as *mut SysInfo as u64,
+                0,
+                0,
+            )
+        };
+        if status == u64::MAX {
+            self.draw_btop();
+            return;
+        }
+        let total_delta = info.ticks.saturating_sub(self.btop_last_ticks);
+        let idle_delta = info
+            .idle_ticks
+            .saturating_sub(self.btop_last_idle)
+            .min(total_delta);
+        let busy = if total_delta > 0 {
+            (((total_delta - idle_delta) * 100) / total_delta).min(100) as u8
+        } else {
+            0
+        };
+        self.btop_last_ticks = info.ticks;
+        self.btop_last_idle = info.idle_ticks;
+        self.btop_load[self.btop_load_index] = busy;
+        self.btop_load_index = (self.btop_load_index + 1) % BTOP_SAMPLES;
+        self.btop_info = info;
+
+        let mut tasks = [BtopTask::empty(); BTOP_TASKS];
+        let count = unsafe {
+            syscall(
+                SYS_TASKS,
+                tasks.as_mut_ptr() as u64,
+                BTOP_TASKS as u64,
+                0,
+            )
+        };
+        if count != u64::MAX {
+            self.btop_tasks = tasks;
+            self.btop_task_count = (count as usize).min(BTOP_TASKS);
+        }
+        self.draw_btop();
+    }
+
+    fn draw_btop(&mut self) {
+        self.cursor.hide(&self.screen);
+        let (x, y, width, height) = self.terminal_bounds();
+        let screen = &self.screen;
+        screen.fill(x, y, width, height, CLIENT);
+        let header = 0x00E0E0;
+        let label = 0x00C000;
+        let dim = 0x808080;
+        let text = 0xC8C8C8;
+
+        screen.text(x + 8, y + 4, b"larper top", header);
+        let seconds = self.btop_info.ticks / 100;
+        let minutes = (seconds / 60).min(99);
+        let secs = seconds % 60;
+        let mut uptime = [b'0'; 5];
+        uptime[0] = b'0' + (minutes / 10) as u8;
+        uptime[1] = b'0' + (minutes % 10) as u8;
+        uptime[2] = b':';
+        uptime[3] = b'0' + (secs / 10) as u8;
+        uptime[4] = b'0' + (secs % 10) as u8;
+        screen.text(x + 104, y + 4, b"up", dim);
+        screen.text(x + 128, y + 4, &uptime, text);
+        let mut number = [0u8; 20];
+        let mut number2 = [0u8; 20];
+        let average = (self.btop_info.cpu_permille / 10).min(100) as u64;
+        screen.text(x + 200, y + 4, b"avg", dim);
+        let average_text = format_number(average, &mut number);
+        screen.text(x + 232, y + 4, average_text, text);
+        screen.text(x + 232 + average_text.len() * 8, y + 4, b"%", dim);
+
+        let cpu = self.btop_load
+            [(self.btop_load_index + BTOP_SAMPLES - 1) % BTOP_SAMPLES]
+            as usize;
+        screen.text(x + 8, y + 28, b"CPU", label);
+        screen.fill(x + 48, y + 28, width.saturating_sub(160), 12, 0x202020);
+        screen.fill(
+            x + 48,
+            y + 28,
+            (width.saturating_sub(160) * cpu) / 100,
+            12,
+            bar_color(cpu as u8),
+        );
+        let percent = format_number(cpu as u64, &mut number);
+        screen.text(x + width.saturating_sub(100), y + 28, percent, text);
+        screen.text(x + width.saturating_sub(76), y + 28, b"%", text);
+
+        let graph_y = y + 48;
+        let graph_height = 40usize;
+        let step = (width.saturating_sub(20) / BTOP_SAMPLES).max(2);
+        for sample in 0..BTOP_SAMPLES {
+            let value = self.btop_load[(self.btop_load_index + sample) % BTOP_SAMPLES] as usize;
+            let bar_height = (value * graph_height) / 100;
+            let px = x + 8 + sample * step;
+            let py = graph_y + graph_height - bar_height;
+            screen.fill(px, graph_y, step.saturating_sub(1), graph_height, 0x101820);
+            screen.fill(
+                px,
+                py,
+                step.saturating_sub(1),
+                bar_height,
+                bar_color(value as u8),
+            );
+        }
+
+        let used_frames = self
+            .btop_info
+            .total_frames
+            .saturating_sub(self.btop_info.free_frames);
+        let memory_percent = if self.btop_info.total_frames > 0 {
+            (used_frames * 100 / self.btop_info.total_frames) as usize
+        } else {
+            0
+        };
+        screen.text(x + 8, y + 104, b"MEM", label);
+        screen.fill(x + 48, y + 104, width.saturating_sub(160), 12, 0x202020);
+        screen.fill(
+            x + 48,
+            y + 104,
+            (width.saturating_sub(160) * memory_percent) / 100,
+            12,
+            bar_color(memory_percent as u8),
+        );
+        let percent = format_number(memory_percent as u64, &mut number);
+        screen.text(x + width.saturating_sub(100), y + 104, percent, text);
+        screen.text(x + width.saturating_sub(76), y + 104, b"%", text);
+        let used_mib = used_frames * 4 / 1024;
+        let total_mib = self.btop_info.total_frames * 4 / 1024;
+        screen.text(x + 8, y + 120, b"used", dim);
+        let used_text = format_number(used_mib, &mut number);
+        let used_x = x + 48;
+        let used_end = used_x + used_text.len() * 8;
+        screen.text(used_x, y + 120, used_text, text);
+        screen.text(used_end + 8, y + 120, b"MiB /", dim);
+        let total_x = used_end + 8 + 6 * 8;
+        let total_text = format_number(total_mib, &mut number2);
+        screen.text(total_x, y + 120, total_text, text);
+        screen.text(total_x + total_text.len() * 8 + 8, y + 120, b"MiB", dim);
+
+        screen.text(x + 8, y + 140, b"tasks", label);
+        let tasks_text = format_number(self.btop_info.tasks, &mut number);
+        screen.text(x + 56, y + 140, tasks_text, text);
+        screen.text(x + 104, y + 140, b"switches", label);
+        let switches_text = format_number(self.btop_info.switches, &mut number);
+        screen.text(x + 176, y + 140, switches_text, text);
+        screen.text(x + 248, y + 140, b"preempts", label);
+        let preempts_text = format_number(self.btop_info.preemptions, &mut number);
+        screen.text(x + 320, y + 140, preempts_text, text);
+        let mut ring3_number = [0u8; 20];
+        let ring3_text = format_number(self.btop_info.user_preemptions, &mut ring3_number);
+        let ring3_x = x + 320 + preempts_text.len() * 8 + 8;
+        screen.text(ring3_x, y + 140, b"(", dim);
+        screen.text(x + ring3_x - x + 8, y + 140, ring3_text, text);
+        screen.text(x + ring3_x - x + 8 + ring3_text.len() * 8, y + 140, b"r3)", dim);
+        screen.text(x + 440, y + 140, b"exits", label);
+        let exits_text = format_number(self.btop_info.user_exits, &mut number);
+        screen.text(x + 488, y + 140, exits_text, text);
+
+        screen.text(x + 8, y + 156, b"heap", label);
+        let heap_text = format_number(self.btop_info.heap_free / 1024, &mut number);
+        screen.text(x + 48, y + 156, heap_text, text);
+        let heap_total_text = format_number(self.btop_info.heap_size / 1024, &mut number2);
+        let heap_slash_x = x + 48 + heap_text.len() * 8;
+        screen.text(heap_slash_x, y + 156, b"/", dim);
+        screen.text(heap_slash_x + 8, y + 156, heap_total_text, text);
+        screen.text(
+            heap_slash_x + 8 + heap_total_text.len() * 8 + 8,
+            y + 156,
+            b"KiB",
+            dim,
+        );
+        screen.text(x + 260, y + 156, b"ramfs", label);
+        let files_text = format_number(self.btop_info.ramfs_files, &mut number);
+        screen.text(x + 308, y + 156, files_text, text);
+        screen.text(x + 308 + files_text.len() * 8 + 8, y + 156, b"files", dim);
+        let ramfs_used_text = format_number(self.btop_info.ramfs_used / 1024, &mut number);
+        let ramfs_used_x = x + 430;
+        screen.text(ramfs_used_x, y + 156, ramfs_used_text, text);
+        let ramfs_total_text = format_number(self.btop_info.ramfs_total / 1024, &mut number2);
+        let ramfs_slash_x = ramfs_used_x + ramfs_used_text.len() * 8;
+        screen.text(ramfs_slash_x, y + 156, b"/", dim);
+        screen.text(ramfs_slash_x + 8, y + 156, ramfs_total_text, text);
+        screen.text(
+            ramfs_slash_x + 8 + ramfs_total_text.len() * 8 + 8,
+            y + 156,
+            b"KiB",
+            dim,
+        );
+
+        screen.text(x + 8, y + 180, b"PID", label);
+        screen.text(x + 48, y + 180, b"NAME", label);
+        screen.text(x + 168, y + 180, b"KIND", label);
+        screen.text(x + 224, y + 180, b"STATE", label);
+        screen.text(x + 312, y + 180, b"TICKS", label);
+        screen.text(x + 392, y + 180, b"SWITCH", label);
+        let rows = ((height.saturating_sub(220)) / 16).min(self.btop_task_count).min(8);
+        for row in 0..rows {
+            let task = self.btop_tasks[row];
+            let row_y = y + 196 + row * 16;
+            let id_text = format_number(task.id, &mut number);
+            screen.text(x + 8, row_y, id_text, text);
+            let name_len = (task.name_len as usize).min(task.name.len());
+            screen.text(x + 48, row_y, &task.name[..name_len], text);
+            let kind: &[u8] = if task.kind == 1 { b"user" } else { b"kernel" };
+            screen.text(x + 168, row_y, kind, if task.kind == 1 { 0xE0C060 } else { dim });
+            let state = task_state(task.state);
+            let state_color = match task.state {
+                1 => 0x00E0E0,
+                2 => 0xE0C060,
+                _ => text,
+            };
+            screen.text(x + 224, row_y, state, state_color);
+            let ticks_text = format_number(task.runtime_ticks, &mut number);
+            screen.text(x + 312, row_y, ticks_text, text);
+            let switches_text = format_number(task.switches, &mut number);
+            screen.text(x + 392, row_y, switches_text, text);
+        }
+
+        screen.text(
+            x + 8,
+            y + height.saturating_sub(20),
+            b"q/Esc quit   r refresh",
+            dim,
+        );
+        self.cursor.show(&self.screen);
+    }
+
     fn draw_desktop(&mut self) {
         self.cursor.hide(&self.screen);
         self.screen.fill(0, 0, self.screen.width, self.screen.height, DESKTOP);
@@ -1097,11 +1485,21 @@ impl Desktop {
         }
         screen.fill(x + 6, y + 7, 12, 12, BLACK);
         screen.fill(x + 8, y + 9, 8, 8, 0x00A8A8);
-        screen.text(x + 24, y + 5, b"larper terminal", TITLE_TEXT);
+        let title: &[u8] = if self.btop {
+            b"larper top"
+        } else {
+            b"larper terminal"
+        };
+        screen.text(x + 24, y + 5, title, TITLE_TEXT);
         screen.bevel(x + width - 24, y + 5, 16, 14, WINDOW, true);
         screen.text(x + width - 20, y + 3, b"x", BLACK);
         screen.fill(x + 3, y + 26, width - 6, 20, WINDOW);
-        screen.text(x + 10, y + 28, b"File   Edit   View   Help", BLACK);
+        let menu: &[u8] = if self.btop {
+            b"CPU   Memory   Tasks   Help"
+        } else {
+            b"File   Edit   View   Help"
+        };
+        screen.text(x + 10, y + 28, menu, BLACK);
         let client_x = x + 6;
         let client_y = y + 48;
         let client_width = width - 12;
@@ -1124,6 +1522,10 @@ impl Desktop {
     }
 
     fn redraw_terminal(&mut self) {
+        if self.btop {
+            self.update_btop();
+            return;
+        }
         self.cursor.hide(&self.screen);
         let (x, y, width, height) = self.terminal_bounds();
         self.screen.fill(x, y, width, height, CLIENT);
@@ -1235,7 +1637,7 @@ impl Desktop {
             unsafe { &*MENU_SAVE.get() },
         );
         self.menu.visible = false;
-        if !self.about.visible && !self.chess.visible {
+        if !self.about.visible && !self.chess.visible && !self.btop {
             self.redraw_terminal();
         }
         self.cursor.show(&self.screen);
@@ -1253,11 +1655,13 @@ impl Desktop {
         }
         screen.text(x + 34, y + 52, b"Larper terminal", BLACK);
         screen.text(x + 34, y + 100, b"Chess", BLACK);
-        screen.text(x + 34, y + 148, b"About larper", BLACK);
-        screen.text(x + 34, y + 196, b"Exit to kernel", BLACK);
+        screen.text(x + 34, y + 148, b"Btop", BLACK);
+        screen.text(x + 34, y + 196, b"About larper", BLACK);
+        screen.text(x + 34, y + 244, b"Exit to kernel", BLACK);
         screen.fill(x + 34, y + 76, MENU_WIDTH - 42, 1, MID);
         screen.fill(x + 34, y + 124, MENU_WIDTH - 42, 1, MID);
         screen.fill(x + 34, y + 172, MENU_WIDTH - 42, 1, MID);
+        screen.fill(x + 34, y + 220, MENU_WIDTH - 42, 1, MID);
     }
 
     fn open_about(&mut self) {
@@ -1266,6 +1670,9 @@ impl Desktop {
         }
         if self.chess.visible {
             self.hide_chess();
+        }
+        if self.btop {
+            self.close_btop();
         }
         self.cursor.hide(&self.screen);
         self.about.x = (self.screen.width.saturating_sub(self.about.width)) / 2;
@@ -1295,7 +1702,7 @@ impl Desktop {
             unsafe { &*ABOUT_SAVE.get() },
         );
         self.about.visible = false;
-        if !self.menu.visible && !self.chess.visible {
+        if !self.menu.visible && !self.chess.visible && !self.btop {
             self.redraw_terminal();
         }
         self.cursor.show(&self.screen);
@@ -1404,6 +1811,40 @@ impl Desktop {
             screen.fill(x + width - 16 + offset, y + height - 18 + offset, 2, 2, LIGHT);
         }
     }
+}
+
+fn bar_color(percent: u8) -> u32 {
+    if percent < 50 {
+        0x00C060
+    } else if percent < 80 {
+        0xE0C040
+    } else {
+        0xE05050
+    }
+}
+
+fn task_state(state: u32) -> &'static [u8] {
+    match state {
+        0 => b"ready",
+        1 => b"running",
+        2 => b"blocked",
+        _ => b"other",
+    }
+}
+
+fn format_number<'a>(mut value: u64, buffer: &'a mut [u8; 20]) -> &'a [u8] {
+    let mut index = buffer.len();
+    if value == 0 {
+        index -= 1;
+        buffer[index] = b'0';
+    } else {
+        while value > 0 {
+            index -= 1;
+            buffer[index] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    &buffer[index..]
 }
 
 fn inside(x: usize, y: usize, left: usize, top: usize, width: usize, height: usize) -> bool {

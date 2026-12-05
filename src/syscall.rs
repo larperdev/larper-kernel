@@ -6,7 +6,7 @@ use crate::arch::idt::InterruptFrame;
 use crate::arch::{mouse, pit};
 use crate::console;
 use crate::input;
-use crate::memory::paging;
+use crate::memory::{frames, heap, paging};
 use crate::ramfs;
 use crate::user;
 
@@ -29,6 +29,8 @@ const SYS_CHANNEL_RECV: u64 = 17;
 const SYS_CHANNEL_CLOSE: u64 = 18;
 const SYS_SERVICE_REGISTER: u64 = 19;
 const SYS_SERVICE_LOOKUP: u64 = 20;
+const SYS_SYSINFO: u64 = 21;
+const SYS_TASKS: u64 = 22;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 #[repr(C)]
@@ -38,6 +40,37 @@ struct UserFbInfo {
     height: u32,
     pitch: u32,
     bpp: u32,
+}
+
+#[repr(C)]
+struct UserSysInfo {
+    ticks: u64,
+    idle_ticks: u64,
+    cpu_permille: u64,
+    free_frames: u64,
+    total_frames: u64,
+    heap_free: u64,
+    heap_size: u64,
+    tasks: u64,
+    switches: u64,
+    preemptions: u64,
+    user_preemptions: u64,
+    user_exits: u64,
+    ramfs_files: u64,
+    ramfs_used: u64,
+    ramfs_total: u64,
+}
+
+#[repr(C)]
+struct UserTaskInfo {
+    id: u64,
+    name: [u8; 16],
+    name_len: u32,
+    kind: u32,
+    state: u32,
+    reserved: u32,
+    runtime_ticks: u64,
+    switches: u64,
 }
 
 #[repr(C)]
@@ -81,6 +114,8 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_CHANNEL_CLOSE => crate::ipc::close(frame.rdi, crate::sched::current_id()) as u64,
         SYS_SERVICE_REGISTER => sys_service_register(frame.rdi, frame.rsi as usize, frame.rdx),
         SYS_SERVICE_LOOKUP => sys_service_lookup(frame.rdi, frame.rsi as usize),
+        SYS_SYSINFO => sys_sysinfo(frame.rdi),
+        SYS_TASKS => sys_tasks(frame.rdi, frame.rsi as usize),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -88,9 +123,11 @@ pub fn dispatch(frame: *mut InterruptFrame) {
                 false
             };
             if !switched {
+                let start = pit::ticks();
                 unsafe {
                     core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
                 }
+                crate::sched::note_idle(pit::ticks().saturating_sub(start));
             }
             0
         }
@@ -168,6 +205,85 @@ fn sys_write_fd(fd: u64, pointer: u64, length: usize) -> u64 {
     };
     console::write_bytes(bytes);
     length as u64
+}
+
+fn sys_sysinfo(pointer: u64) -> u64 {
+    let Some(output) = user_range_mut(pointer, core::mem::size_of::<UserSysInfo>()) else {
+        return u64::MAX;
+    };
+    let ticks = pit::ticks();
+    let scheduler = crate::sched::stats();
+    let memory = frames::stats();
+    let heap = heap::stats();
+    let ramfs = crate::ramfs::stats();
+    let idle = scheduler.idle_ticks.min(ticks);
+    let cpu_permille = ((ticks - idle) * 1000).checked_div(ticks).unwrap_or(0);
+    let info = UserSysInfo {
+        ticks,
+        idle_ticks: idle,
+        cpu_permille,
+        free_frames: memory.free_frames as u64,
+        total_frames: memory.total_frames as u64,
+        heap_free: heap.free as u64,
+        heap_size: heap.heap_size as u64,
+        tasks: scheduler.tasks as u64,
+        switches: scheduler.switches,
+        preemptions: scheduler.preemptions,
+        user_preemptions: scheduler.user_preemptions,
+        user_exits: scheduler.user_exits,
+        ramfs_files: ramfs.0 as u64,
+        ramfs_used: ramfs.1 as u64,
+        ramfs_total: ramfs.2 as u64,
+    };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            &info as *const UserSysInfo as *const u8,
+            core::mem::size_of::<UserSysInfo>(),
+        )
+    };
+    output[..bytes.len()].copy_from_slice(bytes);
+    0
+}
+
+fn sys_tasks(pointer: u64, capacity: usize) -> u64 {
+    let capacity = capacity.min(crate::sched::MAX_TASKS);
+    if capacity == 0 {
+        return 0;
+    }
+    let Some(output) = user_range_mut(pointer, capacity * core::mem::size_of::<UserTaskInfo>())
+    else {
+        return u64::MAX;
+    };
+    let mut tasks = [crate::sched::TaskInfo::empty(); crate::sched::MAX_TASKS];
+    let count = crate::sched::snapshot(&mut tasks).min(capacity);
+    for (index, task) in tasks[..count].iter().enumerate() {
+        let state = match task.state {
+            "ready" => 0,
+            "running" => 1,
+            "blocked" => 2,
+            "dead" => 3,
+            _ => 4,
+        };
+        let info = UserTaskInfo {
+            id: task.id,
+            name: task.name,
+            name_len: task.name_len as u32,
+            kind: if task.user { 1 } else { 0 },
+            state,
+            reserved: 0,
+            runtime_ticks: task.runtime_ticks,
+            switches: task.switches,
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                &info as *const UserTaskInfo as *const u8,
+                core::mem::size_of::<UserTaskInfo>(),
+            )
+        };
+        let offset = index * core::mem::size_of::<UserTaskInfo>();
+        output[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+    count as u64
 }
 
 fn sys_channel_send(id: u64, pointer: u64, length: usize) -> u64 {

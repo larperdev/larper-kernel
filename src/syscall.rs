@@ -34,6 +34,10 @@ const SYS_SYSINFO: u64 = 21;
 const SYS_TASKS: u64 = 22;
 const SYS_MODULE_MAP: u64 = 23;
 const SYS_DEBUG_WRITE: u64 = 24;
+const SYS_THREAD_CREATE: u64 = 25;
+const SYS_THREAD_PARK: u64 = 26;
+const SYS_THREAD_UNPARK: u64 = 27;
+const SYS_CPU_COUNT: u64 = 28;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
@@ -152,6 +156,10 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_TASKS => sys_tasks(frame.rdi, frame.rsi as usize),
         SYS_MODULE_MAP => sys_module_map(frame.rdi),
         SYS_DEBUG_WRITE => sys_debug_write(frame.rdi, frame.rsi as usize),
+        SYS_THREAD_CREATE => sys_thread_create(frame.rdi, frame.rsi),
+        SYS_THREAD_PARK => u64::MAX,
+        SYS_THREAD_UNPARK => crate::ap_sched::unpark(frame.rdi) as u64,
+        SYS_CPU_COUNT => crate::smp::online_count() as u64,
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -177,7 +185,11 @@ fn user_region(pointer: u64, length: usize) -> bool {
     };
     let code = pointer >= user::USER_CODE && end <= user::USER_CODE + user::USER_SIZE;
     let heap = pointer >= user::USER_HEAP && end <= user::USER_HEAP + user::USER_HEAP_SIZE;
-    code || heap
+    let stacks = pointer >= user::USER_THREAD_STACKS
+        && end
+            <= user::USER_THREAD_STACKS
+                + user::USER_THREAD_STACK_SIZE * user::USER_THREAD_STACK_SLOTS as u64;
+    code || heap || stacks
 }
 
 fn user_range(pointer: u64, length: usize) -> Option<&'static [u8]> {
@@ -436,6 +448,90 @@ fn sys_mouse(pointer: u64) -> u64 {
         (pointer as *mut UserMouseInfo).write_volatile(info);
     }
     0
+}
+
+static NEXT_THREAD_CPU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+static NEXT_STACK_SLOT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn sys_thread_create(entry: u64, argument: u64) -> u64 {
+    use core::sync::atomic::Ordering;
+
+    if crate::smp::online_count() <= 1 {
+        return u64::MAX;
+    }
+    let Some(cr3) = crate::sched::current_cr3() else {
+        return u64::MAX;
+    };
+
+    let mut cpu = NEXT_THREAD_CPU.fetch_add(1, Ordering::Relaxed) % crate::acpi::MAX_CPUS;
+    for _ in 0..crate::acpi::MAX_CPUS {
+        if cpu != 0 && crate::smp::is_online(cpu) {
+            break;
+        }
+        cpu = (cpu + 1) % crate::acpi::MAX_CPUS;
+    }
+    if cpu == 0 || !crate::smp::is_online(cpu) {
+        return u64::MAX;
+    }
+
+    let slot = NEXT_STACK_SLOT.fetch_add(1, Ordering::Relaxed);
+    if slot >= user::USER_THREAD_STACK_SLOTS {
+        return u64::MAX;
+    }
+    let base = user::USER_THREAD_STACKS + slot as u64 * user::USER_THREAD_STACK_SIZE;
+    let pages = user::USER_THREAD_STACK_SIZE / crate::memory::paging::PAGE_SIZE;
+    let mut mapped = 0u64;
+    while mapped < pages {
+        let Some(frame) = crate::memory::frames::alloc_frame() else {
+            break;
+        };
+        unsafe {
+            core::ptr::write_bytes(
+                frame as *mut u8,
+                0,
+                crate::memory::paging::PAGE_SIZE as usize,
+            );
+        }
+        let address = base + mapped * crate::memory::paging::PAGE_SIZE;
+        if crate::memory::paging::map_user_page_in(cr3, address, frame, true).is_err() {
+            crate::memory::frames::free_frame(frame);
+            break;
+        }
+        mapped += 1;
+    }
+    if mapped != pages {
+        let mut undo = 0u64;
+        while undo < mapped {
+            let address = base + undo * crate::memory::paging::PAGE_SIZE;
+            if let Some(frame) = crate::memory::paging::unmap_page_in(cr3, address) {
+                crate::memory::frames::free_frame(frame);
+            }
+            undo += 1;
+        }
+        return u64::MAX;
+    }
+
+    // A normal function entry expects RSP % 16 == 8 after the call pushes
+    // the return address.  Leave the same shape so aligned SSE spills work.
+    let stack_top = base + user::USER_THREAD_STACK_SIZE - 8;
+    match crate::ap_sched::spawn_user_thread_on(cpu, b"sfthread", entry, stack_top, cr3, argument) {
+        Some(id) => id,
+        None => {
+            let mut undo = 0u64;
+            while undo < pages {
+                let address = base + undo * crate::memory::paging::PAGE_SIZE;
+                if let Some(frame) = crate::memory::paging::unmap_page_in(cr3, address) {
+                    crate::memory::frames::free_frame(frame);
+                }
+                undo += 1;
+            }
+            u64::MAX
+        }
+    }
+}
+
+pub(crate) fn debug_write_user(pointer: u64, length: usize) -> u64 {
+    sys_debug_write(pointer, length)
 }
 
 fn sys_debug_write(pointer: u64, length: usize) -> u64 {

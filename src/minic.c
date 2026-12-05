@@ -15,6 +15,10 @@ typedef __builtin_va_list va_list;
 #define SYS_SERVICE_REGISTER 19
 #define SYS_SERVICE_LOOKUP 20
 #define SYS_DEBUG_WRITE 24
+#define SYS_THREAD_CREATE 25
+#define SYS_THREAD_PARK 26
+#define SYS_THREAD_UNPARK 27
+#define SYS_CPU_COUNT 28
 #define SYS_YIELD 8
 
 static inline long syscall1(long number, long a) {
@@ -139,6 +143,22 @@ void task_yield(void) {
     syscall1(SYS_YIELD, 0);
 }
 
+long thread_create(void (*entry)(void *), void *argument) {
+    return syscall3(SYS_THREAD_CREATE, (long)entry, (long)argument, 0);
+}
+
+long thread_park(void) {
+    return syscall1(SYS_THREAD_PARK, 0);
+}
+
+long thread_unpark(long id) {
+    return syscall1(SYS_THREAD_UNPARK, id);
+}
+
+long cpu_count(void) {
+    return syscall1(SYS_CPU_COUNT, 0);
+}
+
 void *mmap(size_t length) {
     unsigned long result = (unsigned long)syscall1(SYS_MMAP, (long)length);
     if (result == ~0UL)
@@ -149,24 +169,31 @@ void *mmap(size_t length) {
 static unsigned char *heap_base;
 static size_t heap_used;
 static size_t heap_size;
+static volatile int heap_lock;
 
 void *malloc(size_t size) {
+    while (__atomic_test_and_set(&heap_lock, __ATOMIC_ACQUIRE)) {
+    }
     if (!heap_base) {
-        heap_size = 192 * 1024 * 1024;
+        heap_size = 320 * 1024 * 1024;
         heap_base = mmap(heap_size);
         if (!heap_base) {
             heap_size = 1024 * 1024;
             heap_base = mmap(heap_size);
         }
-        if (!heap_base)
+        if (!heap_base) {
+            __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
             return 0;
+        }
         heap_used = 0;
     }
     size = (size + 15) & ~(size_t)15;
-    if (size > heap_size - heap_used)
-        return 0;
-    void *result = heap_base + heap_used;
-    heap_used += size;
+    void *result = 0;
+    if (size <= heap_size - heap_used) {
+        result = heap_base + heap_used;
+        heap_used += size;
+    }
+    __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
     return result;
 }
 

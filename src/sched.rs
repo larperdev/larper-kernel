@@ -518,6 +518,24 @@ pub fn current_id() -> u64 {
     id
 }
 
+pub fn current_cr3() -> Option<u64> {
+    let enabled = interrupts::disable();
+    let cr3 = unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let task = &(*sched).tasks[current];
+        if task.present && task.user {
+            Some(task.cr3)
+        } else {
+            None
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    cr3
+}
+
 pub fn current_is_user() -> bool {
     let enabled = interrupts::disable();
     let user = unsafe {
@@ -826,7 +844,7 @@ pub fn close_file(fd: u64) -> u64 {
 /// allocator; `process::destroy` frees the whole heap window when the task
 /// exits.
 pub fn mmap(length: u64) -> u64 {
-    const MAX_ALLOCATION: u64 = 256 * 1024 * 1024;
+    const MAX_ALLOCATION: u64 = 512 * 1024 * 1024;
     let enabled = interrupts::disable();
     let reservation = unsafe {
         let sched = scheduler();

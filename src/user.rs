@@ -15,6 +15,7 @@ extern "C" {
     static user_program_end: u8;
     fn user_mode_entry(entry: u64, stack: u64, cs: u64, ds: u64);
     fn user_mode_start(entry: u64, stack: u64, cs: u64, ds: u64) -> !;
+    fn user_mode_start_arg(entry: u64, stack: u64, cs: u64, ds: u64, argument: u64) -> !;
     fn user_mode_resume();
 }
 
@@ -25,6 +26,11 @@ pub const USER_SIZE: u64 = 64 * 1024 * 1024;
 /// pointer through this range; code and stack stay in slot 256.
 pub const USER_HEAP: u64 = 0xFFFF_A000_0000_0000;
 pub const USER_HEAP_SIZE: u64 = 512 * 1024 * 1024;
+/// Per-thread user stacks live in their own window so helper threads can run
+/// on APs with the process's CR3.
+pub const USER_THREAD_STACKS: u64 = 0xFFFF_B000_0000_0000;
+pub const USER_THREAD_STACK_SIZE: u64 = 4 * 1024 * 1024;
+pub const USER_THREAD_STACK_SLOTS: usize = 24;
 
 /// Run the embedded init binary in ring 3.  Returns true when it exits through
 /// the syscall gate and control returns to the kernel shell.
@@ -101,6 +107,19 @@ pub fn start(entry: u64, stack: u64) -> ! {
             stack,
             gdt::USER_CODE_SELECTOR as u64,
             gdt::USER_DATA_SELECTOR as u64,
+        );
+    }
+}
+
+/// Start a user thread and pass `argument` in RDI to its entry function.
+pub fn start_with_arg(entry: u64, stack: u64, argument: u64) -> ! {
+    unsafe {
+        user_mode_start_arg(
+            entry,
+            stack,
+            gdt::USER_CODE_SELECTOR as u64,
+            gdt::USER_DATA_SELECTOR as u64,
+            argument,
         );
     }
 }

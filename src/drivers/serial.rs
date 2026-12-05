@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub const COM1: u16 = 0x3F8;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static EMERGENCY_LOCK: AtomicBool = AtomicBool::new(false);
 
 #[inline(always)]
 unsafe fn outb(port: u16, value: u8) {
@@ -88,10 +89,14 @@ pub fn read_byte() -> Option<u8> {
 /// Direct writer used by the panic and exception paths.  No locks, no
 /// allocation, no formatting machinery that can re-enter the allocator.
 pub fn emergency_write_bytes(bytes: &[u8]) {
+    while EMERGENCY_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
     for &byte in bytes {
         if byte == b'\n' {
             write_byte(b'\r');
         }
         write_byte(byte);
     }
+    EMERGENCY_LOCK.store(false, Ordering::Release);
 }

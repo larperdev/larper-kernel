@@ -20,6 +20,7 @@ enum State {
     Unused,
     Ready,
     Running,
+    Parked,
     Dead,
 }
 
@@ -29,6 +30,7 @@ impl State {
             Self::Unused => "unused",
             Self::Ready => "ready",
             Self::Running => "running",
+            Self::Parked => "parked",
             Self::Dead => "dead",
         }
     }
@@ -63,8 +65,10 @@ struct ApTask {
     cr3: u64,
     user_entry: u64,
     user_stack: u64,
+    user_arg: u64,
     runtime_ticks: u64,
     exit_status: u64,
+    wake_pending: bool,
 }
 
 impl ApTask {
@@ -84,8 +88,10 @@ impl ApTask {
             cr3: 0,
             user_entry: 0,
             user_stack: 0,
+            user_arg: 0,
             runtime_ticks: 0,
             exit_status: 0,
+            wake_pending: false,
         }
     }
 
@@ -160,8 +166,10 @@ pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
     task.user = false;
     task.user_entry = 0;
     task.user_stack = 0;
+    task.user_arg = 0;
     task.runtime_ticks = 0;
     task.exit_status = 0;
+    task.wake_pending = false;
     task.cr3 = KERNEL_CR3.load(Ordering::Acquire);
     task.switches = 0;
     task.work = 0;
@@ -176,6 +184,17 @@ pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
 }
 
 pub fn spawn_user_on(cpu: usize, name: &[u8], entry: u64, stack: u64, cr3: u64) -> Option<u64> {
+    spawn_user_thread_on(cpu, name, entry, stack, cr3, 0)
+}
+
+pub fn spawn_user_thread_on(
+    cpu: usize,
+    name: &[u8],
+    entry: u64,
+    stack: u64,
+    cr3: u64,
+    argument: u64,
+) -> Option<u64> {
     if cpu == 0 || cpu >= MAX_CPUS || !crate::smp::is_online(cpu) {
         return None;
     }
@@ -192,8 +211,10 @@ pub fn spawn_user_on(cpu: usize, name: &[u8], entry: u64, stack: u64, cr3: u64) 
     task.cr3 = cr3;
     task.user_entry = entry;
     task.user_stack = stack;
+    task.user_arg = argument;
     task.runtime_ticks = 0;
     task.exit_status = 0;
+    task.wake_pending = false;
     task.switches = 0;
     task.work = 0;
     task.set_name(name);
@@ -231,8 +252,52 @@ pub fn dispatch(frame: &mut crate::arch::idt::InterruptFrame) {
             yield_now();
             0
         }
+        26 => {
+            park_current();
+            0
+        }
+        24 => crate::syscall::debug_write_user(frame.rdi, frame.rsi as usize),
+        27 => unpark(frame.rdi) as u64,
+        28 => crate::smp::online_count() as u64,
         _ => u64::MAX,
     };
+}
+
+pub fn park_current() {
+    let cpu = crate::smp::current_index();
+    if cpu == 0 || cpu >= MAX_CPUS {
+        return;
+    }
+    let index = CPU_CURRENT[cpu].load(Ordering::Acquire);
+    if index >= MAX_AP_TASKS {
+        return;
+    }
+    {
+        let mut tasks = TASKS.lock();
+        if tasks[index].wake_pending {
+            tasks[index].wake_pending = false;
+            return;
+        }
+        tasks[index].state = State::Parked;
+    }
+    schedule(cpu);
+}
+
+pub fn unpark(id: u64) -> bool {
+    let mut tasks = TASKS.lock();
+    for task in tasks.iter_mut() {
+        if task.id != id || task.state == State::Dead || task.state == State::Unused {
+            continue;
+        }
+        if task.state == State::Parked {
+            task.state = State::Ready;
+            task.wake_pending = false;
+        } else {
+            task.wake_pending = true;
+        }
+        return true;
+    }
+    false
 }
 
 extern "C" fn ap_task_entry() -> ! {
@@ -251,7 +316,11 @@ extern "C" fn ap_task_entry() -> ! {
         }
     };
     if user {
-        crate::user::start(user_entry, user_stack);
+        let argument = {
+            let tasks = TASKS.lock();
+            tasks.get(index).map(|task| task.user_arg).unwrap_or(0)
+        };
+        crate::user::start_with_arg(user_entry, user_stack, argument);
     }
     if let Some(entry) = entry {
         entry();

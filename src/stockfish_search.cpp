@@ -115,7 +115,7 @@ int main() {
     };
     updates.onStart = []() {};
 
-    threads.set(NumaConfig{}, shared, updates);
+    threads.set(NumaConfig{}, shared, updates, 1);
     tt.resize(16, threads);
 
     bool      chess960 = false;

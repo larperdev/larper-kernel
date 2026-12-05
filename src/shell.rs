@@ -410,7 +410,8 @@ fn execute(command: &str, history: &History) {
             engine_service::start();
         }
         "sfprobe" => {
-            sf_probe();
+            let depth = rest.parse::<u64>().unwrap_or(6).clamp(1, 24);
+            sf_probe(depth);
         }
         "stockfish" => {
             stockfish::run();
@@ -1060,7 +1061,7 @@ fn fat_cat(path: &str) {
     }
 }
 
-fn sf_probe() {
+fn sf_probe(depth: u64) {
     let Some(channel) = ipc::lookup(b"engine") else {
         println!("engine: service not running");
         return;
@@ -1071,20 +1072,22 @@ fn sf_probe() {
         return;
     };
     let request = alloc::format!(
-        "search {} 9 6 rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-        reply_channel
+        "search {} 9 {} rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        reply_channel,
+        depth
     );
+    let start = pit::ticks();
     if ipc::send(channel, request.as_bytes()).is_err() {
         println!("engine: send failed");
         ipc::close(reply_channel, sched::current_id());
         return;
     }
     let mut reply = [0u8; 256];
-    let start = pit::ticks();
-    while pit::ticks().saturating_sub(start) < 3000 {
+    while pit::ticks().saturating_sub(start) < (3000 + depth * 3000) {
         if let Ok(length) = ipc::receive(reply_channel, &mut reply) {
             let text = core::str::from_utf8(&reply[..length]).unwrap_or("<binary>");
-            println!("engine: {}", text);
+            let elapsed = pit::ticks().saturating_sub(start) * 10;
+            println!("engine: {} ({} ms)", text, elapsed);
             ipc::close(reply_channel, sched::current_id());
             return;
         }
@@ -1151,7 +1154,7 @@ fn help() {
     println!("  stockfish         run the Stockfish core perft demo");
     println!("  sfsearch          run the single-thread Stockfish 17 search core");
     println!("  sfserve           start the persistent Stockfish engine service");
-    println!("  sfprobe           send a search to the engine service and wait");
+    println!("  sfprobe [depth]   send a search to the engine service and wait");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

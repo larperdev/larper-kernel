@@ -29,6 +29,7 @@
 using namespace Stockfish;
 
 extern "C" long debug_write(const char* buffer, unsigned long length);
+extern "C" long cpu_count(void);
 extern "C" long channel_create(void);
 extern "C" long channel_send(long channel, const void* buffer, unsigned long length);
 extern "C" long channel_recv(long channel, void* buffer, unsigned long capacity);
@@ -167,7 +168,12 @@ int main() {
     };
     updates.onStart = []() {};
 
-    threads.set(NumaConfig{}, shared, updates);
+    long threadCount = cpu_count();
+    if (threadCount < 1)
+        threadCount = 1;
+    if (threadCount > 16)
+        threadCount = 16;
+    threads.set(NumaConfig{}, shared, updates, usize(threadCount));
     tt.resize(16, threads);
 
     const long channel = channel_create();

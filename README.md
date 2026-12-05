@@ -66,6 +66,10 @@ graphical environment.
   over the IPC service registry; the desktop chess app plays against real
   Stockfish NNUE when the NNUE module is present and falls back to the native
   engine otherwise
+- Multicore search: helper workers share the engine address space and run in
+  ring 3 on the application processors, with park/unpark scheduling and
+  shared TT/history/network; the service sizes itself from the online CPU
+  count
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -294,10 +298,11 @@ scripts/             build, USB image, run, test
   state.  A never-yielding worker is still preempted by the timer.
 - APs run preemptive kernel and ring-3 tasks with per-CPU TSS/GDT, privilege
   stacks, LAPIC timers, CR3 switching, and round-robin scheduling.  AP user
-  syscalls currently cover ticks, yield, and exit; mmap, file descriptors,
-  IPC, shared-address-space threads, and engine integration are still CPU 0
-  or unimplemented.  AP worker task slots and process images are not reaped
-  yet; the test scheduler exposes 16 AP task slots.
+  syscalls cover ticks, yield, exit, park/unpark, CPU count, and serial
+  debug output.  Thread creation maps a per-thread stack into an existing
+  process address space and pins the helper to an AP; the Stockfish service
+  uses this for multicore search.  mmap and file descriptors remain
+  CPU-0-only, and AP task slots are not reaped yet (16 slots).
 - The syscall/scheduler ownership on CPU 0 is still the original single-CPU
   path; IPIs, IOAPIC routing, and unified cross-CPU process state are next.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
@@ -329,15 +334,16 @@ scripts/             build, USB image, run, test
   stdout/stderr; `close` releases the slot.
 - The Stockfish integration runs the real Stockfish 17 position, bitboard,
   attack, move-generation, search core, NNUE network, FEN parser, and a
-  persistent request/reply service.  The search port uses a synchronous
-  single-thread ThreadPool and minimal NUMA/options interfaces; UCI, clock
-  management, and engine threads on the APs are not connected yet.
+  persistent request/reply service.  The search port uses a shared-address-
+  space ThreadPool: the main worker searches on the BSP and helper workers
+  run on the APs, sharing the TT, histories, and NNUE network.  UCI and clock
+  management are not connected yet; searches use fixed depths.
 - The NNUE module must be passed by GRUB (`boot/grub-nnue.cfg`) and is mapped
   into the service process read-only.  The service channel carries requests;
   each client supplies a private reply channel so it cannot consume its own
   request.  `sfsearch` still runs the standard 51-position upstream bench at
   depth 6; it validates NNUE loading, FEN/move parsing, search, and move
-  choice.  Time controls and AP search threads are next.
+  choice.  Clock management, UCI, and strength tuning are next.
 - The vendored engine reports version `dev` and targets net
   `nn-cffaa7088d7d`; it follows current upstream master rather than the older
   Stockfish 17 release nets.
@@ -409,8 +415,8 @@ The portable-app path is native POSIX, not a Linux binary ABI:
    filesystem)
 6. SDL2 framebuffer/input backend and a window server
 7. Build SDK for recompiling C/C++ apps
-8. Stockfish search/NNUE (done, including the persistent service); AP search
-   threads, clock management, and UCI are still pending
+8. Stockfish search/NNUE (done, including the persistent service and AP
+   search threads); clock management, UCI, and deeper strength tuning remain
 
 The target is source portability with native performance: apps are recompiled
 against the Larper SDK, not run as unmodified Linux binaries.
@@ -467,6 +473,11 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   registers the `engine` service, and answers probe searches; desktop `sfgo`
   returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
   produces a real Stockfish reply (`e7e5`) in the chess window
+- SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
+  on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
+  34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks
+  and parks afterwards.  Repeated probes complete, and the single-thread
+  upstream bench still reproduces 59,450 nodes under `-smp 4`
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

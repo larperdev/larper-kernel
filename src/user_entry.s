@@ -65,3 +65,20 @@ user_mode_start:
     pushq %rdi              /* RIP */
     iretq
 .size user_mode_start, . - user_mode_start
+
+/* Same as user_mode_start, but put the fifth argument in RDI for the user
+   entry function.  r8 = argument. */
+.global user_mode_start_arg
+.type user_mode_start_arg, @function
+user_mode_start_arg:
+    movw %cx, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    pushq %rcx              /* SS */
+    pushq %rsi              /* RSP */
+    pushq $0x202            /* RFLAGS */
+    pushq %rdx              /* CS */
+    pushq %rdi              /* RIP */
+    movq %r8, %rdi          /* user argument */
+    iretq
+.size user_mode_start_arg, . - user_mode_start_arg

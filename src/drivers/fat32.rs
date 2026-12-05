@@ -3,7 +3,8 @@
 //! One volume is mounted lazily.  Both a bare FAT32 boot sector and a FAT32
 //! partition inside an MBR are accepted.  Only 512-byte sectors are supported;
 //! clusters are read sector by sector so large cluster sizes work as well.
-//! Reading, directory creation and 8.3 file creation/truncation are supported.
+//! Reading, long/short file and directory creation, deletion, and mapping a
+//! file into a user address space are supported.
 
 use crate::drivers::block;
 use crate::sync::SpinLock;
@@ -80,7 +81,7 @@ impl Error {
             Self::Invalid => "corrupt FAT32 structures",
             Self::Full => "volume is full",
             Self::ReadOnly => "read-only entry",
-            Self::Unsupported => "unsupported name (8.3 names are required)",
+            Self::Unsupported => "unsupported operation",
         }
     }
 }
@@ -95,6 +96,8 @@ struct Location {
 struct Found {
     entry: Entry,
     location: Location,
+    lfn_locations: [Location; 20],
+    lfn_count: usize,
 }
 
 static VOLUME: SpinLock<Option<Volume>> = SpinLock::new(None);
@@ -577,25 +580,36 @@ fn directory_entry(entry: &[u8; 32]) -> Entry {
 fn find(volume: &Volume, directory: u32, target: &str) -> Result<Option<Found>, Error> {
     let mut names = Names::new();
     let mut found = None;
+    let mut lfn_locations = [Location { lba: 0, offset: 0 }; 20];
+    let mut lfn_count = 0usize;
     walk_directory(volume, directory, |entry, location| {
         if entry[11] & 0x3F == ATTR_LONG_NAME {
             names.long_entry(entry);
+            if lfn_count < lfn_locations.len() {
+                lfn_locations[lfn_count] = location;
+                lfn_count += 1;
+            }
             return Ok(true);
         }
         let (name, length) = names.resolve(entry);
         if entry[11] & ATTR_VOLUME_ID != 0 {
+            lfn_count = 0;
             return Ok(true);
         }
         if (length == 1 && name[0] == b'.') || (length == 2 && name[0] == b'.' && name[1] == b'.') {
+            lfn_count = 0;
             return Ok(true);
         }
         if name_matches(&name[..length], target) {
             found = Some(Found {
                 entry: directory_entry(entry),
                 location,
+                lfn_locations,
+                lfn_count,
             });
             return Ok(false);
         }
+        lfn_count = 0;
         Ok(true)
     })?;
     Ok(found)
@@ -783,6 +797,13 @@ fn write_entry(location: Location, entry: &[u8; 32]) -> Result<(), Error> {
     let mut sector = [0u8; SECTOR_SIZE];
     read_lba(location.lba, &mut sector)?;
     sector[location.offset..location.offset + 32].copy_from_slice(entry);
+    write_lba(location.lba, &sector)
+}
+
+fn delete_entry(location: Location) -> Result<(), Error> {
+    let mut sector = [0u8; SECTOR_SIZE];
+    read_lba(location.lba, &mut sector)?;
+    sector[location.offset] = 0xE5;
     write_lba(location.lba, &sector)
 }
 
@@ -994,43 +1015,6 @@ fn write_named_entry(
     Ok(())
 }
 
-fn find_free_slot(volume: &Volume, directory: u32) -> Result<Location, Error> {
-    let mut cluster = directory;
-    let mut visited = 0u32;
-    loop {
-        let lba = cluster_lba(volume, cluster)?;
-        for sector_index in 0..volume.sectors_per_cluster as u64 {
-            let sector_lba = lba + sector_index;
-            let mut sector = [0u8; SECTOR_SIZE];
-            read_lba(sector_lba, &mut sector)?;
-            for (index, chunk) in sector.as_chunks::<32>().0.iter().enumerate() {
-                if chunk[0] == 0 || chunk[0] == 0xE5 {
-                    return Ok(Location {
-                        lba: sector_lba,
-                        offset: index * 32,
-                    });
-                }
-            }
-        }
-        visited += 1;
-        if visited > volume.cluster_count {
-            return Err(Error::Invalid);
-        }
-        match next_cluster(volume, cluster)? {
-            Some(next) => cluster = next,
-            None => {
-                let new = allocate_cluster(volume)?;
-                zero_cluster(volume, new)?;
-                set_fat_entry(volume, cluster, new)?;
-                return Ok(Location {
-                    lba: cluster_lba(volume, new)?,
-                    offset: 0,
-                });
-            }
-        }
-    }
-}
-
 pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
     let volume = mounted()?;
     let (parent_path, name) = split_path(path)?;
@@ -1135,7 +1119,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
     if find(&volume, parent.cluster, name)?.is_some() {
         return Err(Error::Invalid);
     }
-    let (field, flags) = short_name_field(name)?;
+    let (field, flags, _) = short_alias(&volume, parent.cluster, name)?;
     let cluster = allocate_cluster(&volume)?;
     if let Err(error) = zero_cluster(&volume, cluster) {
         let _ = free_chain(&volume, cluster);
@@ -1148,13 +1132,6 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
         parent.cluster
     };
     let dotdot = make_entry(*b"..         ", 0, ATTR_DIRECTORY, parent_cluster, 0);
-    let location = match find_free_slot(&volume, parent.cluster) {
-        Ok(location) => location,
-        Err(error) => {
-            let _ = free_chain(&volume, cluster);
-            return Err(error);
-        }
-    };
     let lba = cluster_lba(&volume, cluster)?;
     let mut sector = [0u8; SECTOR_SIZE];
     sector[..32].copy_from_slice(&dot);
@@ -1164,7 +1141,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
         return Err(error);
     }
     let entry = make_entry(field, flags, ATTR_DIRECTORY, cluster, 0);
-    if let Err(error) = write_entry(location, &entry) {
+    if let Err(error) = write_named_entry(&volume, parent.cluster, name, &field, &entry) {
         let _ = free_chain(&volume, cluster);
         return Err(error);
     }
@@ -1216,10 +1193,10 @@ pub fn remove(path: &str) -> Result<(), Error> {
     if found.entry.cluster >= 2 {
         freed = free_chain(&volume, found.entry.cluster)?;
     }
-    let mut sector = [0u8; SECTOR_SIZE];
-    read_lba(found.location.lba, &mut sector)?;
-    sector[found.location.offset] = 0xE5;
-    write_lba(found.location.lba, &sector)?;
+    for location in found.lfn_locations.iter().take(found.lfn_count) {
+        delete_entry(*location)?;
+    }
+    delete_entry(found.location)?;
     let free = volume.free_clusters.saturating_add(freed);
     update_fsinfo(&volume, free)?;
     Ok(())

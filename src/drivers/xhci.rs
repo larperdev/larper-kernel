@@ -74,7 +74,7 @@ const TRACE_IO: bool = false;
 const TRACE_RINGS: bool = false;
 const COMMAND_TIMEOUT_MS: u64 = 3000;
 const CONTROL_TIMEOUT_MS: u64 = 3000;
-const BULK_TIMEOUT_MS: u64 = 5000;
+const BULK_TIMEOUT_MS: u64 = 15000;
 
 macro_rules! xlog {
     ($($arg:tt)*) => {

@@ -225,7 +225,9 @@ start-position probe.
 
 ## Kernel shell fallback
 
-Exit the desktop to reach the kernel shell.  It retains the diagnostics:
+Exit the desktop to reach the kernel shell.  It retains the diagnostics.  A
+`shell` Multiboot argument (for example `multiboot2 /boot/kernel.elf shell`)
+skips the desktop at boot, which makes storage tests deterministic.
 
 | Command | Description |
 | --- | --- |
@@ -234,6 +236,8 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `version`, `uptime`, `date` | kernel build/time info |
 | `larpfetch` | 50-column badge and system summary |
 | `ls`, `cat`, `write`, `rm`, `df` | volatile ramfs |
+| `blockread <lba> <count>` | read up to 128 sectors and print the first bytes |
+| `blockstress <lba> <count> <iterations> [delay]` | repeated block-read stress |
 | `history`, `test`, `ring3` | shell/history/self-test/init |
 | `hello` | run the demo C app and its mmap heap |
 | `hellocpp` | run the demo C++ app (vector/sort/string/optional) |
@@ -531,6 +535,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; booting that
   image through emulated xHCI USB storage starts the multicore engine, and
   the desktop level saved to `/larper.cfg` reloads after reboot
+- USB diagnostics: `blockread 2200 128` and 100 back-to-back 4 KiB reads
+  succeed through xHCI, which isolated a larger file-mapping stall to the
+  first metadata access rather than transfer size.  The bulk timeout is now
+  15 s so a slow first transfer does not trigger a reset cascade.
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and
   SuperSpeed, INQUIRY/READ CAPACITY work, `fattest` passes, and
   `/boot/persist.txt` survived a reboot with a clean `fsck.fat`

@@ -171,9 +171,13 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     if nnue_module.is_some() {
         engine_service::start();
     }
-    println!("boot: launching userspace desktop");
-    if !desktop::run() {
-        println!("boot: desktop failed; falling back to kernel shell");
+    if boot_info.has_arg("shell") {
+        println!("boot: desktop skipped (shell)");
+    } else {
+        println!("boot: launching userspace desktop");
+        if !desktop::run() {
+            println!("boot: desktop failed; falling back to kernel shell");
+        }
     }
     ui::init();
     println!("desktop: returned to kernel");

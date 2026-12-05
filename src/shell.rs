@@ -21,11 +21,13 @@ use crate::selftest;
 use crate::smp;
 use crate::stockfish;
 use crate::stockfish_search;
+use crate::sync::SyncUnsafeCell;
 use crate::ui;
 use crate::user;
 use crate::{print, println};
 
 const LINE_SIZE: usize = 256;
+static BLOCK_BUFFER: SyncUnsafeCell<[u8; 65536]> = SyncUnsafeCell::new([0; 65536]);
 
 const HISTORY_SIZE: usize = 16;
 const COMMANDS: &[&str] = &[
@@ -57,6 +59,8 @@ const COMMANDS: &[&str] = &[
     "fatls",
     "fatcat",
     "hexdump",
+    "blockread",
+    "blockstress",
     "vm",
     "cpu",
     "ticks",
@@ -462,6 +466,8 @@ fn execute(command: &str, history: &History) {
         "fatrm" => fat_remove(rest),
         "fattest" => fat_self_test(),
         "hexdump" => hexdump(rest),
+        "blockread" => block_read(rest),
+        "blockstress" => block_stress(rest),
         "vm" => vm_info(),
         "cpu" => cpu::print_info(),
         "ticks" => println!("{}", pit::ticks()),
@@ -670,6 +676,79 @@ fn disk_info() {
     }
     if found == 0 {
         println!("no ATA disks detected");
+    }
+}
+
+fn block_stress(argument: &str) {
+    let mut parts = argument.split_whitespace();
+    let lba = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let count = parts
+        .next()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(8)
+        .clamp(1, 128);
+    let iterations = parts
+        .next()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 1000);
+    let delay = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(100);
+    let buffer = unsafe { &mut *BLOCK_BUFFER.get() };
+    let start = pit::ticks();
+    let mut completed = 0usize;
+    for index in 0..iterations {
+        let address = lba + index as u64 * count as u64;
+        if !block::read_sectors(address, count as u16, &mut buffer[..count * 512]) {
+            println!("blockstress: failed at iteration {} lba {}", index, address);
+            break;
+        }
+        completed += 1;
+        if delay > 0 {
+            let until = pit::uptime_ms().saturating_add(delay);
+            while pit::uptime_ms() < until {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    let elapsed = pit::ticks().saturating_sub(start) * 10;
+    println!(
+        "blockstress: {}/{} reads of {} sectors, {} ms, delay {} ms",
+        completed, iterations, count, elapsed, delay
+    );
+}
+
+fn block_read(argument: &str) {
+    let mut parts = argument.split_whitespace();
+    let lba = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let count = parts
+        .next()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 128);
+    let buffer = unsafe { &mut *BLOCK_BUFFER.get() };
+    let start = pit::ticks();
+    let result = block::read_sectors(lba, count as u16, &mut buffer[..count * 512]);
+    let elapsed = pit::ticks().saturating_sub(start) * 10;
+    if result {
+        println!(
+            "blockread: {} sectors at {} ok ({} ms, first {:02x} {:02x} {:02x} {:02x})",
+            count, lba, elapsed, buffer[0], buffer[1], buffer[2], buffer[3]
+        );
+    } else {
+        println!(
+            "blockread: {} sectors at {} failed ({} ms)",
+            count, lba, elapsed
+        );
     }
 }
 

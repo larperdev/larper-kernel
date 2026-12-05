@@ -92,10 +92,6 @@ impl Position {
         }
     }
 
-    pub fn piece_at(&self, square: u8) -> u8 {
-        self.board[square as usize]
-    }
-
     fn color(piece: u8) -> u8 {
         piece & WHITE
     }
@@ -651,14 +647,6 @@ impl ChessGame {
         let length = text.len().min(self.status.len());
         self.status[..length].copy_from_slice(&text[..length]);
         self.status_len = length;
-    }
-
-    fn side_name(&self) -> &'static [u8] {
-        if self.position.side == WHITE {
-            b"white"
-        } else {
-            b"black"
-        }
     }
 
     fn update_status(&mut self) {

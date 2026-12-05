@@ -31,6 +31,7 @@ fn main() {
         "worker.elf",
     );
     build_c_app(&manifest, &out);
+    build_cpp_app(&manifest, &out);
 
     println!("cargo:rerun-if-changed=src/desktop_user.rs");
     println!("cargo:rerun-if-changed=src/user_worker.rs");
@@ -38,6 +39,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/crt0.s");
     println!("cargo:rerun-if-changed=src/minic.c");
     println!("cargo:rerun-if-changed=src/hello.c");
+    println!("cargo:rerun-if-changed=src/minicpp.cpp");
+    println!("cargo:rerun-if-changed=src/hello_cpp.cpp");
+    println!("cargo:rerun-if-changed=src/cpp_compat.h");
     println!("cargo:rerun-if-changed=userspace.ld");
     println!("cargo:rerun-if-changed=src/font8x16.bin");
 }
@@ -140,5 +144,60 @@ fn build_c_app(manifest: &str, out: &Path) {
         .expect("failed to link the C runtime");
     if !status.success() {
         panic!("C hello-world link failed");
+    }
+}
+
+fn build_cpp_app(manifest: &str, out: &Path) {
+    let sources = ["src/minicpp.cpp", "src/hello_cpp.cpp"];
+    let objects = ["minicpp.o", "hello_cpp.o"];
+    for (source, object) in sources.iter().zip(objects.iter()) {
+        let status = Command::new("g++")
+            .args([
+                "-c",
+                "-fno-builtin",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-fno-stack-protector",
+                "-fno-pic",
+                "-fno-pie",
+                "-fno-asynchronous-unwind-tables",
+                "-fno-unwind-tables",
+                "-mno-red-zone",
+                "-mcmodel=large",
+                "-O2",
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-o",
+                out.join(object).to_str().expect("OUT_DIR path"),
+                &format!("{manifest}/{source}"),
+            ])
+            .status()
+            .expect("failed to run g++ for the C++ runtime");
+        if !status.success() {
+            panic!("C++ compilation failed for {source}");
+        }
+    }
+    let status = Command::new("ld")
+        .args([
+            "-m",
+            "elf_x86_64",
+            "-T",
+            &format!("{manifest}/userspace.ld"),
+            "-static",
+            "-nostdlib",
+            "-z",
+            "max-page-size=0x1000",
+            "-o",
+            out.join("hello_cpp.elf").to_str().expect("OUT_DIR path"),
+            out.join("crt0.o").to_str().expect("OUT_DIR path"),
+            out.join("minic.o").to_str().expect("OUT_DIR path"),
+            out.join("minicpp.o").to_str().expect("OUT_DIR path"),
+            out.join("hello_cpp.o").to_str().expect("OUT_DIR path"),
+        ])
+        .status()
+        .expect("failed to link the C++ runtime");
+    if !status.success() {
+        panic!("C++ hello-world link failed");
     }
 }

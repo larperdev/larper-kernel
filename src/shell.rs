@@ -3,6 +3,7 @@ use crate::console;
 use crate::desktop;
 use crate::drivers::{ata, pci, vga};
 use crate::hello;
+use crate::hello_cpp;
 use crate::input;
 use crate::job;
 use crate::larpfetch;
@@ -50,6 +51,7 @@ const COMMANDS: &[&str] = &[
     "schedtest",
     "uspawn",
     "hello",
+    "hellocpp",
     "ring3",
     "user",
     "history",
@@ -361,6 +363,9 @@ fn execute(command: &str, history: &History) {
         "sched" => scheduler_stats(),
         "hello" => {
             hello::run();
+        }
+        "hellocpp" => {
+            hello_cpp::run();
         }
         "uspawn" => match job::spawn() {
             Ok(id) => println!("started background user task {}", id),
@@ -740,6 +745,7 @@ fn help() {
     println!("  schedtest         run the multitasking self-test");
     println!("  uspawn            start the background ring-3 worker process");
     println!("  hello             run the demo C app with its own mmap heap");
+    println!("  hellocpp          run the demo C++ app (vector/sort/optional)");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

@@ -4,6 +4,10 @@ typedef __builtin_va_list va_list;
 #define SYS_EXIT 2
 #define SYS_WRITE 1
 #define SYS_MMAP 10
+#define SYS_OPEN 11
+#define SYS_READ 12
+#define SYS_WRITE_FD 13
+#define SYS_CLOSE 14
 
 static inline long syscall1(long number, long a) {
     long result;
@@ -51,6 +55,25 @@ void *memmove(void *destination, const void *source, size_t count) {
     return destination;
 }
 
+void *memchr(const void *memory, int value, size_t count) {
+    const unsigned char *bytes = memory;
+    for (size_t i = 0; i < count; i++) {
+        if (bytes[i] == (unsigned char)value)
+            return (void *)(bytes + i);
+    }
+    return 0;
+}
+
+int memcmp(const void *left, const void *right, size_t count) {
+    const unsigned char *a = left;
+    const unsigned char *b = right;
+    for (size_t i = 0; i < count; i++) {
+        if (a[i] != b[i])
+            return (int)a[i] - (int)b[i];
+    }
+    return 0;
+}
+
 size_t strlen(const char *text) {
     size_t length = 0;
     while (text[length])
@@ -58,8 +81,22 @@ size_t strlen(const char *text) {
     return length;
 }
 
-static void write_buffer(const char *buffer, size_t length) {
-    syscall3(SYS_WRITE, (long)buffer, (long)length, 0);
+int open(const char *path, int flags) {
+    (void)flags;
+    return (int)syscall3(SYS_OPEN, (long)path, (long)strlen(path), 0);
+}
+
+long read(int fd, void *buffer, size_t length) {
+    return syscall3(SYS_READ, fd, (long)buffer, (long)length);
+}
+
+long write(int fd, const void *buffer, size_t length) {
+    return syscall3(SYS_WRITE_FD, fd, (long)buffer, (long)length);
+}
+
+int close(int fd) {
+    long result = syscall1(SYS_CLOSE, fd);
+    return (int)result;
 }
 
 void *mmap(size_t length) {
@@ -159,6 +196,6 @@ int printf(const char *format, ...) {
         }
     }
     __builtin_va_end(arguments);
-    write_buffer(buffer, length);
+    write(1, buffer, length);
     return (int)length;
 }

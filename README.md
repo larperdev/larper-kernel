@@ -39,6 +39,11 @@ graphical environment.
 - Freestanding C runtime and a real per-process anonymous `mmap` heap; a C
   hello-world app runs in its own address space, verifies 16 KiB of heap,
   mallocs, prints through the kernel console, and exits with status 0
+- C++ runtime with `operator new`/`delete`, throw stubs, and host libstdc++
+  headers; `std::vector`, `std::sort`, `std::string`, and `std::optional` run
+  inside the OS
+- Per-process file descriptors: `open`, `read`, `write`, and `close` on top of
+  the ramfs; the C demo reads `/etc/motd` through them
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -69,7 +74,7 @@ graphical environment.
 - `mtools` and `dosfstools` for the FAT32 image
 - `parted` for `make usb-image`
 - QEMU and OVMF to run it
-- host `gcc` and `ld` for the freestanding C runtime demo
+- host `gcc`, `g++`, and `ld` for the freestanding C/C++ runtime demos
 
 Secure Boot must be disabled: the GRUB EFI binary is not signed.
 
@@ -151,6 +156,7 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `ls`, `cat`, `write`, `rm`, `df` | volatile ramfs |
 | `history`, `test`, `ring3` | shell/history/self-test/init |
 | `hello` | run the demo C app and its mmap heap |
+| `hellocpp` | run the demo C++ app (vector/sort/string/optional) |
 | `ps` | list tasks, kind, state, runtime ticks, switches, and work |
 | `spawn [name]` | start a preemptible kernel worker thread |
 | `kill <id>` | stop a task created with `spawn` |
@@ -175,8 +181,12 @@ src/
   chess_ui.rs       original chess board, rules, perft, and level engine
   hello.rs          C demo launcher
   crt0.s            C startup and exit
-  minic.c           minimal C runtime: syscalls, printf, malloc, mmap
+  minic.c           minimal C runtime: syscalls, printf, malloc, mmap, fd I/O
   hello.c           C demo app
+  hello_cpp.rs      C++ demo launcher
+  minicpp.cpp       C++ runtime: new/delete and throw helpers
+  cpp_compat.h      freestanding libstdc++ compatibility declarations
+  hello_cpp.cpp     C++ demo app (vector/sort/string/optional)
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -224,9 +234,15 @@ scripts/             build, USB image, run, test
 - User processes have an anonymous heap window at `0xFFFF_A000_0000_0000`.
   `SYS_MMAP` is a zeroing bump allocator; the whole window is reclaimed when
   the process address space is destroyed.  The demo C runtime uses it for its
-  own heap and malloc arena.  This is the first layer of the POSIX-native app
-  platform; a full libc, C++ runtime, file descriptors, and SDL are still to
-  come.
+  own heap and malloc arena.
+- Each user task has a small file-descriptor table over the volatile ramfs.
+  `open` is read-only today; `read` advances a per-fd offset; `write` targets
+  stdout/stderr; `close` releases the slot.
+- The C++ demo uses the host libstdc++ headers with an explicit `std::string`
+  instantiation and `bits/basic_string.tcc`, plus our `operator new/delete`
+  and throw stubs.  This proves the header-heavy STL path.  It is not a full
+  libstdc++/libc++ port yet: iostreams, fstream, locale, threads, `chrono`,
+  filesystem, and a full libc remain.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -261,9 +277,10 @@ scripts/             build, USB image, run, test
 
 The portable-app path is native POSIX, not a Linux binary ABI:
 
-1. C runtime and stable syscalls (current: mmap, write, exit)
-2. File descriptors, read/write/open/close, VFS, clocks, random
-3. A full libc and C++ runtime (single-threaded first)
+1. C runtime and stable syscalls (done: mmap, fds, write, exit)
+2. File descriptors and VFS (done: read-only ramfs, stdout/stderr, stdin)
+3. C++ runtime (partial: vector/sort/string/optional; full libc++/libstdc++,
+   iostreams, threads, chrono, and filesystem still pending)
 4. pthread shims backed by the scheduler
 5. SDL2 framebuffer/input backend and a small window server
 6. Build SDK for recompiling C/C++ apps
@@ -297,6 +314,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - C hello app: mmap base `ffffa00000000000`, 16 KiB zero/write/read verification,
   two mallocs, exit status 0; a second run reuses the same heap base after
   address-space cleanup
+- File descriptors: `/etc/motd` read in 128-byte chunks through `open`/`read`/
+  `close` (161 bytes), invalid path rejected
+- C++ app: `std::vector` sort, `std::string` append, and `std::optional` all
+  run in ring 3 and exit with status 0
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

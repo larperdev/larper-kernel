@@ -12,6 +12,7 @@ mod console;
 mod desktop;
 mod drivers;
 mod hello;
+mod hello_cpp;
 mod input;
 mod job;
 mod larpfetch;

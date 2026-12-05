@@ -5,6 +5,7 @@ use core::slice;
 use crate::arch::idt::InterruptFrame;
 use crate::arch::{mouse, pit};
 use crate::console;
+use crate::input;
 use crate::memory::paging;
 use crate::ramfs;
 use crate::user;
@@ -18,6 +19,10 @@ const SYS_KEY: u64 = 6;
 const SYS_MOUSE: u64 = 7;
 const SYS_YIELD: u64 = 8;
 const SYS_MMAP: u64 = 10;
+const SYS_OPEN: u64 = 11;
+const SYS_READ: u64 = 12;
+const SYS_WRITE_FD: u64 = 13;
+const SYS_CLOSE: u64 = 14;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 #[repr(C)]
@@ -60,6 +65,10 @@ pub fn dispatch(frame: *mut InterruptFrame) {
             .unwrap_or(u64::MAX),
         SYS_MOUSE => sys_mouse(frame.rdi),
         SYS_MMAP => crate::sched::mmap(frame.rdi),
+        SYS_OPEN => sys_open(frame.rdi, frame.rsi as usize),
+        SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx as usize),
+        SYS_WRITE_FD => sys_write_fd(frame.rdi, frame.rsi, frame.rdx as usize),
+        SYS_CLOSE => crate::sched::close_file(frame.rdi),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -87,6 +96,66 @@ fn user_range(pointer: u64, length: usize) -> Option<&'static [u8]> {
         return None;
     }
     Some(unsafe { slice::from_raw_parts(pointer as *const u8, length) })
+}
+
+fn user_range_mut(pointer: u64, length: usize) -> Option<&'static mut [u8]> {
+    if length > 4096
+        || pointer < user::USER_CODE
+        || pointer
+            .checked_add(length as u64)
+            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
+    {
+        return None;
+    }
+    Some(unsafe { slice::from_raw_parts_mut(pointer as *mut u8, length) })
+}
+
+fn sys_open(path_pointer: u64, path_length: usize) -> u64 {
+    if path_length == 0 || path_length > 127 {
+        return u64::MAX;
+    }
+    let Some(bytes) = user_range(path_pointer, path_length) else {
+        return u64::MAX;
+    };
+    let Ok(path) = core::str::from_utf8(bytes) else {
+        return u64::MAX;
+    };
+    crate::sched::open_file(path)
+}
+
+fn sys_read(fd: u64, pointer: u64, length: usize) -> u64 {
+    let Some(buffer) = user_range_mut(pointer, length) else {
+        return u64::MAX;
+    };
+    if fd == 0 {
+        if length == 0 {
+            return 0;
+        }
+        loop {
+            if let Some(byte) = input::read_byte() {
+                buffer[0] = byte;
+                return 1;
+            }
+            unsafe {
+                core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+            }
+        }
+    }
+    if fd >= 3 {
+        return crate::sched::read_file(fd, buffer);
+    }
+    u64::MAX
+}
+
+fn sys_write_fd(fd: u64, pointer: u64, length: usize) -> u64 {
+    if fd != 1 && fd != 2 {
+        return u64::MAX;
+    }
+    let Some(bytes) = user_range(pointer, length) else {
+        return u64::MAX;
+    };
+    console::write_bytes(bytes);
+    length as u64
 }
 
 fn sys_fb_info(info_pointer: u64) -> u64 {

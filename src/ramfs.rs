@@ -90,6 +90,20 @@ impl RamFs {
         destination[..length].copy_from_slice(&file.data[..length]);
         Some(length)
     }
+
+    fn read_at(&self, path: &str, offset: usize, destination: &mut [u8]) -> Option<usize> {
+        let file = self.files.iter().find(|file| file.path == path)?;
+        if offset >= file.data.len() {
+            return Some(0);
+        }
+        let length = (file.data.len() - offset).min(destination.len());
+        destination[..length].copy_from_slice(&file.data[offset..offset + length]);
+        Some(length)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.files.iter().any(|file| file.path == path)
+    }
 }
 
 static RAMFS: SpinLock<RamFs> = SpinLock::new(RamFs::new());
@@ -129,6 +143,14 @@ pub fn remove(path: &str) -> bool {
 
 pub fn read(path: &str, destination: &mut [u8]) -> Option<usize> {
     RAMFS.lock().read(path, destination)
+}
+
+pub fn read_at(path: &str, offset: usize, destination: &mut [u8]) -> Option<usize> {
+    RAMFS.lock().read_at(path, offset, destination)
+}
+
+pub fn exists(path: &str) -> bool {
+    RAMFS.lock().exists(path)
 }
 
 pub fn cat(path: &str) -> bool {

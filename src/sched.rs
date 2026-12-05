@@ -14,6 +14,7 @@ use core::ptr;
 
 use crate::arch::{cpu, gdt, interrupts, pit};
 use crate::memory::{frames, paging};
+use crate::ramfs;
 use crate::sync::SyncUnsafeCell;
 use crate::user;
 
@@ -23,6 +24,8 @@ pub const MAX_TASKS: usize = 12;
 const STACK_SIZE: usize = 16 * 1024;
 const NAME_SIZE: usize = 16;
 const IDLE_ID: u64 = 2;
+pub const MAX_FILES: usize = 8;
+const PATH_SIZE: usize = 128;
 
 #[repr(align(16))]
 struct StackArena {
@@ -42,6 +45,25 @@ struct FxArea {
 impl FxArea {
     const fn new() -> Self {
         Self { bytes: [0; 512] }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OpenFile {
+    open: bool,
+    path_len: u8,
+    offset: u32,
+    path: [u8; PATH_SIZE],
+}
+
+impl OpenFile {
+    const fn closed() -> Self {
+        Self {
+            open: false,
+            path_len: 0,
+            offset: 0,
+            path: [0; PATH_SIZE],
+        }
     }
 }
 
@@ -83,6 +105,7 @@ struct Task {
     name: [u8; NAME_SIZE],
     name_len: usize,
     entry: Option<TaskEntry>,
+    files: [OpenFile; MAX_FILES],
     user_entry: u64,
     user_stack: u64,
     state: State,
@@ -107,6 +130,7 @@ impl Task {
             name: [0; NAME_SIZE],
             name_len: 0,
             entry: None,
+            files: [OpenFile::closed(); MAX_FILES],
             user_entry: 0,
             user_stack: 0,
             state: State::Unused,
@@ -358,6 +382,7 @@ unsafe fn spawn_locked(
     task.id = id;
     task.state = State::Ready;
     task.entry = Some(entry);
+    task.files = [OpenFile::closed(); MAX_FILES];
     task.user_entry = 0;
     task.user_stack = 0;
     task.saved_rsp = prepare_stack(index);
@@ -666,6 +691,110 @@ pub fn yield_now() -> bool {
         interrupts::enable();
     }
     switched
+}
+
+/// Open a ramfs file for the current user task.  Returns fd >= 3 or u64::MAX.
+pub fn open_file(path: &str) -> u64 {
+    if !ramfs::exists(path) || path.len() > PATH_SIZE - 1 {
+        return u64::MAX;
+    }
+    let enabled = interrupts::disable();
+    let result = unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let task = &mut (*sched).tasks[current];
+        if !task.user {
+            u64::MAX
+        } else {
+            let mut slot = None;
+            for fd in 3..MAX_FILES {
+                if !task.files[fd].open {
+                    slot = Some(fd);
+                    break;
+                }
+            }
+            if let Some(fd) = slot {
+                let file = &mut task.files[fd];
+                file.open = true;
+                file.offset = 0;
+                file.path_len = path.len() as u8;
+                file.path[..path.len()].copy_from_slice(path.as_bytes());
+                fd as u64
+            } else {
+                u64::MAX
+            }
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    result
+}
+
+/// Read from an open file at its current offset.
+pub fn read_file(fd: u64, destination: &mut [u8]) -> u64 {
+    if fd < 3 || fd as usize >= MAX_FILES {
+        return u64::MAX;
+    }
+    let enabled = interrupts::disable();
+    let (path, length, offset) = unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let task = &(*sched).tasks[current];
+        let file = &task.files[fd as usize];
+        if !task.user || !file.open {
+            ([0u8; PATH_SIZE], 0, 0)
+        } else {
+            (file.path, file.path_len as usize, file.offset as usize)
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    if length == 0 {
+        return u64::MAX;
+    }
+    let Ok(path) = core::str::from_utf8(&path[..length]) else {
+        return u64::MAX;
+    };
+    let Some(read) = ramfs::read_at(path, offset, destination) else {
+        return u64::MAX;
+    };
+    let enabled = interrupts::disable();
+    unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let file = &mut (*sched).tasks[current].files[fd as usize];
+        if file.open {
+            file.offset = file.offset.saturating_add(read as u32);
+        }
+    }
+    if enabled {
+        interrupts::enable();
+    }
+    read as u64
+}
+
+pub fn close_file(fd: u64) -> u64 {
+    if fd < 3 || fd as usize >= MAX_FILES {
+        return u64::MAX;
+    }
+    let enabled = interrupts::disable();
+    let result = unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let file = &mut (*sched).tasks[current].files[fd as usize];
+        if file.open {
+            *file = OpenFile::closed();
+            0
+        } else {
+            u64::MAX
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    result
 }
 
 /// Allocate `length` zeroed bytes in the current user task's anonymous heap.

@@ -1,6 +1,10 @@
 extern void *mmap(unsigned long length);
 extern void *malloc(unsigned long size);
 extern int printf(const char *format, ...);
+extern int open(const char *path, int flags);
+extern long read(int fd, void *buffer, unsigned long length);
+extern long write(int fd, const void *buffer, unsigned long length);
+extern int close(int fd);
 
 int main(void) {
     unsigned char *page = mmap(16384);
@@ -34,5 +38,32 @@ int main(void) {
         a[i] = (char)('A' + i % 26);
     a[63] = 0;
     printf("malloc %x %x %s\n", (unsigned long)a, (unsigned long)b, a);
+
+    int fd = open("/etc/motd", 0);
+    if (fd < 0) {
+        printf("open /etc/motd failed\n");
+        return 5;
+    }
+    char file_buffer[128];
+    unsigned long total = 0;
+    for (;;) {
+        long count = read(fd, file_buffer, sizeof(file_buffer));
+        if (count < 0) {
+            printf("read failed\n");
+            close(fd);
+            return 6;
+        }
+        if (count == 0)
+            break;
+        write(1, file_buffer, (unsigned long)count);
+        total += (unsigned long)count;
+    }
+    close(fd);
+    printf("read %d bytes from /etc/motd\n", (int)total);
+    if (open("/does/not/exist", 0) >= 0) {
+        printf("invalid open unexpectedly succeeded\n");
+        return 7;
+    }
+    printf("file descriptor test passed\n");
     return 0;
 }

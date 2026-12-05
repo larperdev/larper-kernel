@@ -36,6 +36,9 @@ graphical environment.
 - Windowed chess app with original pixel-art pieces and board, click-to-move,
   castling, en passant, queen promotion, check/checkmate/stalemate detection,
   New/Level controls, and an 8-level alpha-beta engine
+- Freestanding C runtime and a real per-process anonymous `mmap` heap; a C
+  hello-world app runs in its own address space, verifies 16 KiB of heap,
+  mallocs, prints through the kernel console, and exits with status 0
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -66,6 +69,7 @@ graphical environment.
 - `mtools` and `dosfstools` for the FAT32 image
 - `parted` for `make usb-image`
 - QEMU and OVMF to run it
+- host `gcc` and `ld` for the freestanding C runtime demo
 
 Secure Boot must be disabled: the GRUB EFI binary is not signed.
 
@@ -146,6 +150,7 @@ Exit the desktop to reach the kernel shell.  It retains the diagnostics:
 | `larpfetch` | 50-column badge and system summary |
 | `ls`, `cat`, `write`, `rm`, `df` | volatile ramfs |
 | `history`, `test`, `ring3` | shell/history/self-test/init |
+| `hello` | run the demo C app and its mmap heap |
 | `ps` | list tasks, kind, state, runtime ticks, switches, and work |
 | `spawn [name]` | start a preemptible kernel worker thread |
 | `kill <id>` | stop a task created with `spawn` |
@@ -168,6 +173,10 @@ src/
   job.rs            background user-process job and address-space reaping
   user_worker.rs    background ring-3 worker source (compiled by build.rs)
   chess_ui.rs       original chess board, rules, perft, and level engine
+  hello.rs          C demo launcher
+  crt0.s            C startup and exit
+  minic.c           minimal C runtime: syscalls, printf, malloc, mmap
+  hello.c           C demo app
   userspace.ld      userspace linker script (loaded at 0xFFFF800000000000)
   ui.rs             kernel fallback Win9x chrome
   shell.rs          kernel shell, history, tab completion, text cursor
@@ -212,6 +221,12 @@ scripts/             build, USB image, run, test
   material and piece-square evaluation.  It supports castling, en passant, and
   queen promotion; underpromotion, repetition draws, and the fifty-move rule
   are not implemented yet.  Stockfish is not linked.
+- User processes have an anonymous heap window at `0xFFFF_A000_0000_0000`.
+  `SYS_MMAP` is a zeroing bump allocator; the whole window is reclaimed when
+  the process address space is destroyed.  The demo C runtime uses it for its
+  own heap and malloc arena.  This is the first layer of the POSIX-native app
+  platform; a full libc, C++ runtime, file descriptors, and SDL are still to
+  come.
 - The first 64 GiB is identity-mapped with 2 MiB pages.  The frame allocator
   uses all RAM reported below that boundary; a 6 GiB QEMU guest reports and
   allocates the full 6 GiB.  The heap itself remains a fixed 1 MiB arena.
@@ -242,6 +257,21 @@ scripts/             build, USB image, run, test
   many timer switches came from ring 3.  A fatal page fault is checked manually
   because it halts the machine.
 
+## Portability roadmap
+
+The portable-app path is native POSIX, not a Linux binary ABI:
+
+1. C runtime and stable syscalls (current: mmap, write, exit)
+2. File descriptors, read/write/open/close, VFS, clocks, random
+3. A full libc and C++ runtime (single-threaded first)
+4. pthread shims backed by the scheduler
+5. SDL2 framebuffer/input backend and a small window server
+6. Build SDK for recompiling C/C++ apps
+7. Stockfish single-threaded, embedded NNUE, validated with upstream perft/bench
+
+The target is source portability with native performance: apps are recompiled
+against the Larper SDK, not run as unmodified Linux binaries.
+
 ## Verification
 
 `make test` boots under GRUB + OVMF and requires `SELFTEST: PASS`.  The
@@ -264,6 +294,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   position 4 ply = 43238
 - Windowed chess: click-to-move, AI reply at levels 3/5/8, New/Level controls,
   drag and close
+- C hello app: mmap base `ffffa00000000000`, 16 KiB zero/write/read verification,
+  two mallocs, exit status 0; a second run reuses the same heap base after
+  address-space cleanup
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 
 The USB image is built as a 512 MiB MBR/FAT32 UEFI disk and has been booted

@@ -53,6 +53,7 @@ fn cleanup(image: &Image) {
     for &(_virt, frame) in image.mappings.iter().take(image.count) {
         frames::free_frame(frame);
     }
+    paging::free_user_range(image.root, user::USER_HEAP, user::USER_HEAP_SIZE);
     paging::destroy_address_space(image.root);
 }
 

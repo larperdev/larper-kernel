@@ -2,6 +2,7 @@ use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
 use crate::drivers::{ata, pci, vga};
+use crate::hello;
 use crate::input;
 use crate::job;
 use crate::larpfetch;
@@ -48,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "sched",
     "schedtest",
     "uspawn",
+    "hello",
     "ring3",
     "user",
     "history",
@@ -357,6 +359,9 @@ fn execute(command: &str, history: &History) {
         }
         "sleep" => sleep_task(rest),
         "sched" => scheduler_stats(),
+        "hello" => {
+            hello::run();
+        }
         "uspawn" => match job::spawn() {
             Ok(id) => println!("started background user task {}", id),
             Err(error) => println!("uspawn: {}", error),
@@ -734,6 +739,7 @@ fn help() {
     println!("  sched             scheduler statistics");
     println!("  schedtest         run the multitasking self-test");
     println!("  uspawn            start the background ring-3 worker process");
+    println!("  hello             run the demo C app with its own mmap heap");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

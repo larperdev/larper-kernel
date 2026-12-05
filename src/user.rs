@@ -21,6 +21,10 @@ extern "C" {
 pub const USER_CODE: u64 = paging::HIGHER_HALF;
 pub const USER_STACK: u64 = paging::HIGHER_HALF + paging::PAGE_SIZE;
 pub const USER_SIZE: u64 = 4 * 1024 * 1024;
+/// Anonymous per-process heap window (PML4 slot 320).  `SYS_MMAP` bumps a
+/// pointer through this range; code and stack stay in slot 256.
+pub const USER_HEAP: u64 = 0xFFFF_A000_0000_0000;
+pub const USER_HEAP_SIZE: u64 = 64 * 1024 * 1024;
 
 /// Run the embedded init binary in ring 3.  Returns true when it exits through
 /// the syscall gate and control returns to the kernel shell.

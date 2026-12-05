@@ -232,6 +232,49 @@ pub fn unmap_page(virt: u64) -> Option<u64> {
     }
 }
 
+/// Remove one 4 KiB user mapping from a specific process PML4 and return its
+/// physical frame.  Page-table frames are left in place.
+pub fn unmap_page_in(root: u64, virt: u64) -> Option<u64> {
+    if !virt.is_multiple_of(PAGE_SIZE) || virt < HIGHER_HALF || (virt >> 48) != 0xFFFF {
+        return None;
+    }
+    unsafe {
+        let pml4 = (root & ADDRESS_MASK) as *mut PageTable;
+        let pml4e = (*pml4).entries[pml4_index(virt)];
+        let pdpt = table_if_present(pml4e)?;
+        let pdpte = (*pdpt).entries[pdpt_index(virt)];
+        let pd = table_if_present(pdpte)?;
+        let pde = (*pd).entries[pd_index(virt)];
+        if pde & HUGE != 0 {
+            return None;
+        }
+        let pt = table_if_present(pde)?;
+        let pte = &mut (*pt).entries[pt_index(virt)];
+        if *pte & PRESENT == 0 {
+            return None;
+        }
+        let phys = *pte & ADDRESS_MASK;
+        *pte = 0;
+        if root == (cpu::read_cr3() & ADDRESS_MASK) {
+            asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        }
+        Some(phys)
+    }
+}
+
+/// Free all mapped data frames in a user virtual range.  The page tables are
+/// freed later by `destroy_address_space`.
+pub fn free_user_range(root: u64, start: u64, size: u64) {
+    let mut virt = start & !(PAGE_SIZE - 1);
+    let end = start.saturating_add(size);
+    while virt < end {
+        if let Some(frame) = unmap_page_in(root, virt) {
+            frames::free_frame(frame);
+        }
+        virt += PAGE_SIZE;
+    }
+}
+
 /// Translate a virtual address through the current page tables.
 pub fn translate(virt: u64) -> Option<u64> {
     if (virt >> 48) != 0 && (virt >> 48) != 0xFFFF {

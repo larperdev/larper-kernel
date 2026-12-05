@@ -13,7 +13,9 @@
 use core::ptr;
 
 use crate::arch::{cpu, gdt, interrupts, pit};
+use crate::memory::{frames, paging};
 use crate::sync::SyncUnsafeCell;
+use crate::user;
 
 core::arch::global_asm!(include_str!("switch.s"), options(att_syntax));
 
@@ -73,6 +75,7 @@ struct Task {
     id: u64,
     saved_rsp: u64,
     cr3: u64,
+    heap_break: u64,
     wake_tick: u64,
     runtime_ticks: u64,
     switches: u64,
@@ -96,6 +99,7 @@ impl Task {
             id: 0,
             saved_rsp: 0,
             cr3: 0,
+            heap_break: 0,
             wake_tick: 0,
             runtime_ticks: 0,
             switches: 0,
@@ -405,6 +409,7 @@ pub fn spawn_user(name: &[u8], entry: u64, stack: u64, cr3: u64) -> Option<u64> 
             task.user_entry = entry;
             task.user_stack = stack;
             task.cr3 = cr3;
+            task.heap_break = user::USER_HEAP;
             (*sched).foreground_active = true;
             (*sched).user_exited = false;
             (*sched).user_status = 0;
@@ -435,6 +440,7 @@ pub fn spawn_user_background(name: &[u8], entry: u64, stack: u64, cr3: u64) -> O
             task.user_entry = entry;
             task.user_stack = stack;
             task.cr3 = cr3;
+            task.heap_break = user::USER_HEAP;
             Some(task.id)
         } else {
             None
@@ -660,6 +666,60 @@ pub fn yield_now() -> bool {
         interrupts::enable();
     }
     switched
+}
+
+/// Allocate `length` zeroed bytes in the current user task's anonymous heap.
+/// Returns the virtual base, or `u64::MAX` on failure.  This is a bump
+/// allocator; `process::destroy` frees the whole heap window when the task
+/// exits.
+pub fn mmap(length: u64) -> u64 {
+    const MAX_ALLOCATION: u64 = 16 * 1024 * 1024;
+    let enabled = interrupts::disable();
+    let result = unsafe {
+        let sched = scheduler();
+        let current = (*sched).current;
+        let task = &mut (*sched).tasks[current];
+        if !task.user || !task.present {
+            u64::MAX
+        } else {
+            let length = length.max(1).div_ceil(paging::PAGE_SIZE) * paging::PAGE_SIZE;
+            let end = task.heap_break.saturating_add(length);
+            if length > MAX_ALLOCATION || end > user::USER_HEAP + user::USER_HEAP_SIZE {
+                u64::MAX
+            } else {
+                let start = task.heap_break;
+                let mut virt = start;
+                while virt < end {
+                    let Some(frame) = frames::alloc_frame() else {
+                        break;
+                    };
+                    core::ptr::write_bytes(frame as *mut u8, 0, paging::PAGE_SIZE as usize);
+                    if paging::map_user_page_in(task.cr3, virt, frame, true).is_err() {
+                        frames::free_frame(frame);
+                        break;
+                    }
+                    virt += paging::PAGE_SIZE;
+                }
+                if virt != end {
+                    let mut undo = start;
+                    while undo < virt {
+                        if let Some(frame) = paging::unmap_page_in(task.cr3, undo) {
+                            frames::free_frame(frame);
+                        }
+                        undo += paging::PAGE_SIZE;
+                    }
+                    u64::MAX
+                } else {
+                    task.heap_break = end;
+                    start
+                }
+            }
+        }
+    };
+    if enabled {
+        interrupts::enable();
+    }
+    result
 }
 
 /// Block the current task until `ticks` timer interrupts have elapsed.

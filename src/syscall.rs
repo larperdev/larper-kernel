@@ -17,6 +17,7 @@ const SYS_FB_INFO: u64 = 5;
 const SYS_KEY: u64 = 6;
 const SYS_MOUSE: u64 = 7;
 const SYS_YIELD: u64 = 8;
+const SYS_MMAP: u64 = 10;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 #[repr(C)]
@@ -58,6 +59,7 @@ pub fn dispatch(frame: *mut InterruptFrame) {
             .map(|byte| byte as u64)
             .unwrap_or(u64::MAX),
         SYS_MOUSE => sys_mouse(frame.rdi),
+        SYS_MMAP => crate::sched::mmap(frame.rdi),
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()

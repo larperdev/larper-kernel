@@ -1,0 +1,164 @@
+typedef unsigned long size_t;
+typedef __builtin_va_list va_list;
+
+#define SYS_EXIT 2
+#define SYS_WRITE 1
+#define SYS_MMAP 10
+
+static inline long syscall1(long number, long a) {
+    long result;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "a"(number), "D"(a)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+static inline long syscall3(long number, long a, long b, long c) {
+    long result;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "a"(number), "D"(a), "S"(b), "d"(c)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+void *memcpy(void *destination, const void *source, size_t count) {
+    unsigned char *d = destination;
+    const unsigned char *s = source;
+    for (size_t i = 0; i < count; i++)
+        d[i] = s[i];
+    return destination;
+}
+
+void *memset(void *destination, int value, size_t count) {
+    unsigned char *d = destination;
+    for (size_t i = 0; i < count; i++)
+        d[i] = (unsigned char)value;
+    return destination;
+}
+
+void *memmove(void *destination, const void *source, size_t count) {
+    unsigned char *d = destination;
+    const unsigned char *s = source;
+    if (d < s) {
+        for (size_t i = 0; i < count; i++)
+            d[i] = s[i];
+    } else {
+        for (size_t i = count; i > 0; i--)
+            d[i - 1] = s[i - 1];
+    }
+    return destination;
+}
+
+size_t strlen(const char *text) {
+    size_t length = 0;
+    while (text[length])
+        length++;
+    return length;
+}
+
+static void write_buffer(const char *buffer, size_t length) {
+    syscall3(SYS_WRITE, (long)buffer, (long)length, 0);
+}
+
+void *mmap(size_t length) {
+    unsigned long result = (unsigned long)syscall1(SYS_MMAP, (long)length);
+    if (result == ~0UL)
+        return 0;
+    return (void *)result;
+}
+
+static unsigned char *heap_base;
+static size_t heap_used;
+static size_t heap_size;
+
+void *malloc(size_t size) {
+    if (!heap_base) {
+        heap_size = 1024 * 1024;
+        heap_base = mmap(heap_size);
+        if (!heap_base)
+            return 0;
+        heap_used = 0;
+    }
+    size = (size + 15) & ~(size_t)15;
+    if (size > heap_size - heap_used)
+        return 0;
+    void *result = heap_base + heap_used;
+    heap_used += size;
+    return result;
+}
+
+void free(void *pointer) {
+    (void)pointer;
+}
+
+static void append_char(char *buffer, size_t capacity, size_t *length, char value) {
+    if (*length < capacity)
+        buffer[(*length)++] = value;
+}
+
+static void append_unsigned(char *buffer, size_t capacity, size_t *length,
+                            unsigned long value, unsigned long base, int width) {
+    char digits[32];
+    int count = 0;
+    if (value == 0) {
+        digits[count++] = '0';
+    } else {
+        while (value != 0) {
+            unsigned long digit = value % base;
+            digits[count++] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+            value /= base;
+        }
+    }
+    while (count < width) {
+        append_char(buffer, capacity, length, '0');
+        width--;
+    }
+    while (count > 0)
+        append_char(buffer, capacity, length, digits[--count]);
+}
+
+int printf(const char *format, ...) {
+    char buffer[256];
+    size_t length = 0;
+    va_list arguments;
+    __builtin_va_start(arguments, format);
+
+    for (const char *cursor = format; *cursor; cursor++) {
+        if (*cursor != '%') {
+            append_char(buffer, sizeof(buffer), &length, *cursor);
+            continue;
+        }
+        cursor++;
+        if (*cursor == 's') {
+            const char *text = __builtin_va_arg(arguments, const char *);
+            while (*text)
+                append_char(buffer, sizeof(buffer), &length, *text++);
+        } else if (*cursor == 'c') {
+            append_char(buffer, sizeof(buffer), &length, (char)__builtin_va_arg(arguments, int));
+        } else if (*cursor == 'd') {
+            int value = __builtin_va_arg(arguments, int);
+            if (value < 0) {
+                append_char(buffer, sizeof(buffer), &length, '-');
+                value = -value;
+            }
+            append_unsigned(buffer, sizeof(buffer), &length, (unsigned int)value, 10, 1);
+        } else if (*cursor == 'u') {
+            unsigned int value = __builtin_va_arg(arguments, unsigned int);
+            append_unsigned(buffer, sizeof(buffer), &length, value, 10, 1);
+        } else if (*cursor == 'x') {
+            unsigned long value = __builtin_va_arg(arguments, unsigned long);
+            append_unsigned(buffer, sizeof(buffer), &length, value, 16, 1);
+        } else if (*cursor == '%') {
+            append_char(buffer, sizeof(buffer), &length, '%');
+        } else {
+            append_char(buffer, sizeof(buffer), &length, '%');
+            if (*cursor)
+                append_char(buffer, sizeof(buffer), &length, *cursor);
+        }
+    }
+    __builtin_va_end(arguments);
+    write_buffer(buffer, length);
+    return (int)length;
+}

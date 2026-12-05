@@ -11,6 +11,7 @@ mod arch;
 mod console;
 mod desktop;
 mod drivers;
+mod hello;
 mod input;
 mod job;
 mod larpfetch;

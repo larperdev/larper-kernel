@@ -363,7 +363,11 @@ scripts/             build, USB image, run, test
   run on the APs, sharing the TT, histories, and NNUE network.  Searches use
   a depth cap and/or a per-move time budget; UCI is not connected yet.
 - The NNUE module must be passed by GRUB (`boot/grub-nnue.cfg`) and is mapped
-  into the service process read-only.  The service channel carries requests;
+  into the service process read-only.  Loading the net directly from FAT/USB
+  was prototyped but is not shipped: the first xHCI metadata reads under large
+  file mapping stall and enter a reset cascade even after 64 KiB batching, a
+  longer timeout, and a warm-up read.  The module path is the supported one.
+  The service channel carries requests;
   each client supplies a private reply channel so it cannot consume its own
   request.  `sfsearch` still runs the standard 51-position upstream bench at
   depth 6; it validates NNUE loading, FEN/move parsing, search, and move
@@ -539,9 +543,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   image through emulated xHCI USB storage starts the multicore engine, and
   the desktop level saved to `/larper.cfg` reloads after reboot
 - USB diagnostics: `blockread 2200 128` and 100 back-to-back 4 KiB reads
-  succeed through xHCI, which isolated a larger file-mapping stall to the
-  first metadata access rather than transfer size.  The bulk timeout is now
-  15 s so a slow first transfer does not trigger a reset cascade.
+  succeed through xHCI, which isolated the file-backed NNUE stall to first
+  metadata access rather than transfer size.  The bulk timeout is 15 s, but
+  mapping the 132 MiB net from FAT/USB remains unreliable; the GRUB module is
+  the supported path.
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and
   SuperSpeed, INQUIRY/READ CAPACITY work, `fattest` passes, and
   `/boot/persist.txt` survived a reboot with a clean `fsck.fat`

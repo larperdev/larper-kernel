@@ -48,6 +48,10 @@ pub fn set_nnue_module(start: u64, end: u64) {
     *MODULE.lock() = Some((start, end));
 }
 
+pub fn nnue_module_present() -> bool {
+    MODULE.lock().is_some()
+}
+
 fn sys_module_map(base: u64) -> u64 {
     let Some((start, end)) = *MODULE.lock() else {
         return u64::MAX;

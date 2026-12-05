@@ -18,6 +18,10 @@ pub fn start() -> bool {
         println!("engine: already running");
         return true;
     }
+    if !crate::syscall::nnue_module_present() {
+        println!("engine: no NNUE module");
+        return false;
+    }
     let Some(image) = process::load(ENGINE_ELF) else {
         println!("engine: failed to load ELF");
         return false;

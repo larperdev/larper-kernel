@@ -3,7 +3,8 @@
  *
  * The image is an ELF64, so GRUB accepts it, but the Multiboot2 entry state is
  * still 32-bit protected mode with paging disabled.  This stub creates an
- * identity map of the first 4 GiB using 2 MiB pages, enables PAE and long
+ * identity map of the first 4 GiB using 2 MiB pages (Rust extends this to
+ * 64 GiB), enables PAE and long
  * mode, and jumps into Rust.
  */
 

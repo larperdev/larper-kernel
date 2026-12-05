@@ -1,8 +1,9 @@
 //! Page-table management for a dedicated higher-half window.
 //!
-//! The boot trampoline identity-maps the first 4 GiB with 2 MiB pages.  This
-//! module adds on-demand 4 KiB mappings under `0xFFFF_8000_0000_0000`, which
-//! uses PML4 slot 256 and does not disturb the kernel's identity map.
+//! The boot trampoline identity-maps the first 4 GiB with 2 MiB pages and the
+//! kernel extends that window to 64 GiB.  This module also adds on-demand
+//! 4 KiB mappings under `0xFFFF_8000_0000_0000`, which uses PML4 slot 256 and
+//! does not disturb the identity map.
 
 use core::arch::asm;
 
@@ -24,6 +25,40 @@ pub type MapResult = Result<(), &'static str>;
 #[repr(C, align(4096))]
 struct PageTable {
     entries: [u64; 512],
+}
+
+#[derive(Clone, Copy)]
+#[repr(align(4096))]
+struct HighPageDirectory {
+    entries: [u64; 512],
+}
+
+// PML4[0] starts with four 1 GiB entries from the boot trampoline.  The next
+// 60 directories cover 4..64 GiB, so the frame allocator can hand out frames
+// anywhere in a 64 GiB identity-mapped window.
+static HIGH_DIRECTORIES: crate::sync::SyncUnsafeCell<[HighPageDirectory; 60]> =
+    crate::sync::SyncUnsafeCell::new([HighPageDirectory { entries: [0; 512] }; 60]);
+
+pub fn extend_identity() {
+    unsafe {
+        let cr3 = cpu::read_cr3() & ADDRESS_MASK;
+        let pml4 = cr3 as *mut PageTable;
+        let pml4e = (*pml4).entries[0];
+        let Some(pdpt) = table_if_present(pml4e) else {
+            return;
+        };
+        let directories = HIGH_DIRECTORIES.get();
+        for index in 0..60 {
+            let directory = &mut (*directories)[index];
+            let base = 4 * 0x4000_0000u64 + index as u64 * 0x4000_0000u64;
+            for entry in 0..512 {
+                directory.entries[entry] = (base + entry as u64 * 0x20_0000) | PRESENT | WRITABLE;
+            }
+            (*pdpt).entries[4 + index] =
+                (directory as *mut HighPageDirectory as u64) | PRESENT | WRITABLE;
+        }
+        asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+    }
 }
 
 fn pml4_index(address: u64) -> usize {

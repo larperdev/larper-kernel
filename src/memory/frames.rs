@@ -4,7 +4,7 @@ use crate::multiboot::{available_memory, BootInfo};
 use crate::sync::{SpinLock, SyncUnsafeCell};
 
 pub const FRAME_SIZE: u64 = 4096;
-const MAX_PHYSICAL: u64 = 0x1_0000_0000;
+pub const MAX_PHYSICAL: u64 = 0x10_0000_0000; // 64 GiB identity-mapped window
 const FRAME_COUNT: usize = (MAX_PHYSICAL / FRAME_SIZE) as usize;
 const BITMAP_BYTES: usize = FRAME_COUNT / 8;
 

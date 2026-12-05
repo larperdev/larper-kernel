@@ -19,7 +19,7 @@ extern "C" {
 
 pub const USER_CODE: u64 = paging::HIGHER_HALF;
 pub const USER_STACK: u64 = paging::HIGHER_HALF + paging::PAGE_SIZE;
-pub const USER_SIZE: u64 = paging::PAGE_SIZE * 2;
+pub const USER_SIZE: u64 = 4 * 1024 * 1024;
 
 /// Run the embedded init binary in ring 3.  Returns true when it exits through
 /// the syscall gate and control returns to the kernel shell.
@@ -84,6 +84,17 @@ pub fn run() -> bool {
 pub fn exit_to_kernel() -> ! {
     unsafe {
         asm!("jmp {}", sym user_mode_resume, options(noreturn));
+    }
+}
+
+pub fn launch(entry: u64, stack: u64) {
+    unsafe {
+        user_mode_entry(
+            entry,
+            stack,
+            gdt::USER_CODE_SELECTOR as u64,
+            gdt::USER_DATA_SELECTOR as u64,
+        );
     }
 }
 

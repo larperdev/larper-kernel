@@ -5,7 +5,6 @@ const WIDTH: usize = 80;
 const HEIGHT: usize = 25;
 
 pub const COLOR_DEFAULT: u8 = 0x0F;
-pub const COLOR_INFO: u8 = 0x0A;
 pub const COLOR_ERROR: u8 = 0x0C;
 
 pub struct Writer {

@@ -9,6 +9,7 @@ global_asm!(include_str!("boot.s"), options(att_syntax));
 
 mod arch;
 mod console;
+mod desktop;
 mod drivers;
 mod input;
 mod larpfetch;
@@ -53,6 +54,8 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         }
     };
 
+    memory::paging::extend_identity();
+
     arch::gdt::init();
     arch::idt::init();
     arch::pic::init();
@@ -66,7 +69,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     ui::init();
 
     println!("larper kernel {}", env!("CARGO_PKG_VERSION"));
-    println!("x86_64 | no_std Rust | Multiboot2 | 4 GiB identity map");
+    println!("x86_64 | no_std Rust | Multiboot2 | 64 GiB identity map");
     match console::framebuffer_dimensions() {
         Some((width, height)) => println!("display: {}x{} framebuffer", width, height),
         None => println!("display: vga text / serial"),
@@ -108,10 +111,12 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         selftest::run(true);
     }
 
-    println!("boot: launching ring-3 init");
-    if !user::run() {
-        println!("boot: init failed to launch");
+    println!("boot: launching userspace desktop");
+    if !desktop::run() {
+        println!("boot: desktop failed; falling back to kernel shell");
     }
+    ui::init();
+    println!("desktop: returned to kernel");
     println!();
 
     shell::run()

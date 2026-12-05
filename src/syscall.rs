@@ -3,8 +3,9 @@
 use core::slice;
 
 use crate::arch::idt::InterruptFrame;
-use crate::arch::pit;
+use crate::arch::{mouse, pit};
 use crate::console;
+use crate::memory::paging;
 use crate::ramfs;
 use crate::user;
 
@@ -12,6 +13,27 @@ const SYS_WRITE: u64 = 1;
 const SYS_EXIT: u64 = 2;
 const SYS_TICKS: u64 = 3;
 const SYS_READ_FILE: u64 = 4;
+const SYS_FB_INFO: u64 = 5;
+const SYS_KEY: u64 = 6;
+const SYS_MOUSE: u64 = 7;
+const SYS_YIELD: u64 = 8;
+const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
+
+#[repr(C)]
+struct UserFbInfo {
+    base: u64,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    bpp: u32,
+}
+
+#[repr(C)]
+struct UserMouseInfo {
+    dx: i32,
+    dy: i32,
+    buttons: u32,
+}
 
 pub fn dispatch(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
@@ -21,6 +43,17 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_TICKS => pit::ticks(),
         SYS_READ_FILE => {
             sys_read_file(frame.rdi, frame.rsi as usize, frame.rdx, frame.rcx as usize)
+        }
+        SYS_FB_INFO => sys_fb_info(frame.rdi),
+        SYS_KEY => crate::input::read_byte()
+            .map(|byte| byte as u64)
+            .unwrap_or(u64::MAX),
+        SYS_MOUSE => sys_mouse(frame.rdi),
+        SYS_YIELD => {
+            unsafe {
+                core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+            }
+            0
         }
         _ => u64::MAX,
     };
@@ -36,6 +69,63 @@ fn user_range(pointer: u64, length: usize) -> Option<&'static [u8]> {
         return None;
     }
     Some(unsafe { slice::from_raw_parts(pointer as *const u8, length) })
+}
+
+fn sys_fb_info(info_pointer: u64) -> u64 {
+    let Some((physical, pitch, width, height, bpp)) =
+        console::with_framebuffer(|fb| fb.physical_info()).flatten()
+    else {
+        return u64::MAX;
+    };
+    if !matches!(bpp, 16 | 24 | 32)
+        || info_pointer < user::USER_CODE
+        || info_pointer
+            .checked_add(core::mem::size_of::<UserFbInfo>() as u64)
+            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
+    {
+        return u64::MAX;
+    }
+    let byte_size = pitch as u64 * height as u64;
+    let pages = byte_size.div_ceil(paging::PAGE_SIZE);
+    let page_base = physical & !(paging::PAGE_SIZE - 1);
+    for page in 0..pages {
+        let virt = FB_USER_BASE + page * paging::PAGE_SIZE;
+        let _ = paging::unmap_page(virt);
+        if paging::map_user_page(virt, page_base + page * paging::PAGE_SIZE, true).is_err() {
+            return u64::MAX;
+        }
+    }
+    let info = UserFbInfo {
+        base: FB_USER_BASE + (physical & (paging::PAGE_SIZE - 1)),
+        width,
+        height,
+        pitch,
+        bpp: bpp as u32,
+    };
+    unsafe {
+        (info_pointer as *mut UserFbInfo).write_volatile(info);
+    }
+    0
+}
+
+fn sys_mouse(pointer: u64) -> u64 {
+    if pointer < user::USER_CODE
+        || pointer
+            .checked_add(core::mem::size_of::<UserMouseInfo>() as u64)
+            .is_none_or(|end| end > user::USER_CODE + user::USER_SIZE)
+    {
+        return u64::MAX;
+    }
+    let (dx, dy) = mouse::take_delta();
+    let info = UserMouseInfo {
+        dx,
+        dy,
+        buttons: mouse::buttons() as u32,
+    };
+    unsafe {
+        (pointer as *mut UserMouseInfo).write_volatile(info);
+    }
+    0
 }
 
 fn sys_write(pointer: u64, length: usize) -> u64 {

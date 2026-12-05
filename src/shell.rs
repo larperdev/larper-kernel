@@ -1,5 +1,6 @@
-use crate::arch::{cpu, interrupts, pit, rtc};
+use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
+use crate::desktop;
 use crate::drivers::{ata, pci, vga};
 use crate::input;
 use crate::larpfetch;
@@ -118,7 +119,10 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
     let mut length = 0usize;
     let mut escape_state = 0u8;
     let mut history_position = 0usize;
+    let mut cursor_on = true;
+    let mut blink_phase = pit::ticks() / 50;
     prompt();
+    console::set_text_cursor(true);
 
     loop {
         let byte = loop {
@@ -126,8 +130,18 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
                 break byte;
             }
             ui::tick();
+            let phase = pit::ticks() / 50;
+            if phase != blink_phase {
+                blink_phase = phase;
+                cursor_on = !cursor_on;
+                console::set_text_cursor(cursor_on);
+            }
             interrupts::halt();
         };
+
+        console::set_text_cursor(false);
+        cursor_on = true;
+        blink_phase = pit::ticks() / 50;
 
         if escape_state != 0 {
             match (escape_state, byte) {
@@ -191,6 +205,7 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
             }
             _ => {}
         }
+        console::set_text_cursor(true);
     }
 }
 
@@ -279,7 +294,7 @@ fn append_bytes(buffer: &mut [u8; LINE_SIZE], length: &mut usize, bytes: &[u8]) 
 }
 
 fn prompt() {
-    console::set_color(vga::COLOR_INFO);
+    console::set_color(vga::COLOR_DEFAULT);
     print!("larper> ");
     console::set_color(vga::COLOR_DEFAULT);
 }
@@ -319,7 +334,16 @@ fn execute(command: &str, history: &History) {
         "rm" => remove_file(rest),
         "df" => filesystem_info(),
         "history" => history.print(),
+        "about" => ui::open_about(),
         "mem" => memory_info(),
+        "mouse" => {
+            if rest == "clear" {
+                mouse::clear_trace();
+                println!("mouse trace cleared");
+            } else {
+                mouse::dump_trace();
+            }
+        }
         "heap" => heap_info(),
         "pci" | "lspci" => pci_info(),
         "disks" => disk_info(),
@@ -333,6 +357,14 @@ fn execute(command: &str, history: &History) {
                 println!("All tests passed.");
             } else {
                 println!("Some tests FAILED.");
+            }
+        }
+        "desktop" => {
+            if desktop::run() {
+                ui::init();
+                println!("desktop exited to kernel");
+            } else {
+                println!("desktop failed to launch");
             }
         }
         "ring3" | "user" => {
@@ -384,7 +416,7 @@ fn memory_info() {
         heap.free_blocks
     );
     println!(
-        "page tables: identity-mapped 0..4 GiB, 2 MiB pages, active CR3={:#x}",
+        "page tables: identity-mapped 0..64 GiB, 2 MiB pages, active CR3={:#x}",
         cpu::read_cr3()
     );
 }
@@ -587,6 +619,7 @@ fn help() {
     println!("  rm <path>         delete a ramfs file");
     println!("  df                show ramfs usage");
     println!("  history           show command history");
+    println!("  about             open the floating about window");
     println!("  mem               physical memory and paging info");
     println!("  heap              kernel heap statistics");
     println!("  pci / lspci       enumerate PCI devices");
@@ -597,6 +630,7 @@ fn help() {
     println!("  ticks             raw PIT tick counter");
     println!("  test              run kernel self-tests");
     println!("  ring3             run the embedded ring-3 init program");
+    println!("  desktop           launch the ring-3 graphical desktop");
     println!("  reboot            reboot the machine");
     println!("  shutdown          power off (QEMU)");
     println!("  halt              halt the CPU");

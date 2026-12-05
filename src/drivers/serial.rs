@@ -1,6 +1,9 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const COM1: u16 = 0x3F8;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[inline(always)]
 unsafe fn outb(port: u16, value: u8) {
@@ -30,7 +33,7 @@ unsafe fn inb(port: u16) -> u8 {
 /// we keep writing, because QEMU usually has a working port while a real
 /// machine without a serial port simply discards writes.
 pub fn init() -> bool {
-    unsafe {
+    let ok = unsafe {
         outb(COM1 + 1, 0x00); // disable interrupts
         outb(COM1 + 3, 0x80); // enable DLAB
         outb(COM1, 0x01); // divisor low: 115200 baud
@@ -42,14 +45,19 @@ pub fn init() -> bool {
         // Loopback self-test.
         outb(COM1 + 4, 0x1E);
         outb(COM1, 0xAE);
-        let ok = inb(COM1) == 0xAE;
+        let loopback_ok = inb(COM1) == 0xAE;
         outb(COM1 + 4, 0x0B);
-        ok
-    }
+        loopback_ok
+    };
+    ENABLED.store(ok, Ordering::Release);
+    ok
 }
 
 #[inline]
 pub fn write_byte(byte: u8) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
     unsafe {
         // Wait while the transmit holding register is full.
         let mut spins = 0u32;
@@ -65,6 +73,9 @@ pub fn write_byte(byte: u8) {
 
 #[inline]
 pub fn read_byte() -> Option<u8> {
+    if !ENABLED.load(Ordering::Acquire) {
+        return None;
+    }
     unsafe {
         if inb(COM1 + 5) & 0x01 != 0 {
             Some(inb(COM1))

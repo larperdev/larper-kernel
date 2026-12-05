@@ -11,6 +11,10 @@ static DELTA_X: AtomicI32 = AtomicI32::new(0);
 static DELTA_Y: AtomicI32 = AtomicI32::new(0);
 static BUTTONS: AtomicU8 = AtomicU8::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
+const TRACE_SIZE: usize = 64;
+static TRACE: SyncUnsafeCell<[[u8; 3]; TRACE_SIZE]> = SyncUnsafeCell::new([[0; 3]; TRACE_SIZE]);
+static TRACE_HEAD: AtomicUsize = AtomicUsize::new(0);
+static TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 unsafe fn outb(port: u16, value: u8) {
@@ -105,6 +109,10 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn on_interrupt() {
+    let status = unsafe { inb(0x64) };
+    if status & 0x01 == 0 || status & 0x20 == 0 {
+        return;
+    }
     let byte = unsafe { inb(0x60) };
     let index = PACKET_INDEX.load(Ordering::Relaxed);
     if index == 0 && byte & 0x08 == 0 {
@@ -120,6 +128,12 @@ pub fn on_interrupt() {
     PACKET_INDEX.store(0, Ordering::Relaxed);
 
     let packet = unsafe { *PACKET.get() };
+    let head = TRACE_HEAD.load(Ordering::Relaxed);
+    unsafe {
+        (*TRACE.get())[head] = packet;
+    }
+    TRACE_HEAD.store((head + 1) % TRACE_SIZE, Ordering::Relaxed);
+    TRACE_COUNT.fetch_add(1, Ordering::Relaxed);
     if packet[0] & 0xC0 != 0 {
         return; // X/Y overflow
     }
@@ -128,6 +142,31 @@ pub fn on_interrupt() {
     DELTA_X.fetch_add(dx, Ordering::Relaxed);
     DELTA_Y.fetch_add(dy, Ordering::Relaxed);
     BUTTONS.store(packet[0] & 0x07, Ordering::Relaxed);
+}
+
+pub fn dump_trace() {
+    let count = TRACE_COUNT.load(Ordering::Acquire);
+    let head = TRACE_HEAD.load(Ordering::Acquire);
+    crate::println!("mouse: {} packets", count);
+    let start = if count > TRACE_SIZE { head } else { 0 };
+    let limit = count.min(TRACE_SIZE);
+    for offset in 0..limit {
+        let index = (start + offset) % TRACE_SIZE;
+        let packet = unsafe { (*TRACE.get())[index] };
+        crate::println!(
+            "  [{:02x} {:02x} {:02x}] dx={} dy={}",
+            packet[0],
+            packet[1],
+            packet[2],
+            packet[1] as i8,
+            -(packet[2] as i8 as i32)
+        );
+    }
+}
+
+pub fn clear_trace() {
+    TRACE_HEAD.store(0, Ordering::Relaxed);
+    TRACE_COUNT.store(0, Ordering::Relaxed);
 }
 
 pub fn take_delta() -> (i32, i32) {

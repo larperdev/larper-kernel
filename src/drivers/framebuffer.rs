@@ -11,6 +11,7 @@ const FONT_WIDTH: usize = 8;
 const FONT_HEIGHT: usize = 16;
 const FONT: &[u8; 96 * FONT_HEIGHT] = include_bytes!("../font8x16.bin");
 
+const CLIENT_BACKGROUND: u32 = 0;
 const CURSOR_WIDTH: usize = 8;
 const CURSOR_HEIGHT: usize = 12;
 const CURSOR_BITMAP: [u8; CURSOR_HEIGHT] = [
@@ -139,6 +140,20 @@ impl Framebuffer {
         self.enabled
     }
 
+    pub fn physical_info(&self) -> Option<(u64, u32, u32, u32, u8)> {
+        if self.enabled {
+            Some((
+                self.base as u64,
+                self.pitch as u32,
+                self.width as u32,
+                self.height as u32,
+                self.bpp,
+            ))
+        } else {
+            None
+        }
+    }
+
     pub fn dimensions(&self) -> Option<(usize, usize)> {
         if self.enabled {
             Some((self.width, self.height))
@@ -162,16 +177,6 @@ impl Framebuffer {
                 self.put_pixel(px, py, rgb);
             }
         }
-    }
-
-    pub fn stroke_rect(&self, x: usize, y: usize, width: usize, height: usize, rgb: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.fill_rect(x, y, width, 1, rgb);
-        self.fill_rect(x, y + height.saturating_sub(1), width, 1, rgb);
-        self.fill_rect(x, y, 1, height, rgb);
-        self.fill_rect(x + width.saturating_sub(1), y, 1, height, rgb);
     }
 
     pub fn draw_text_at(&self, x: usize, y: usize, text: &str, rgb: u32) {
@@ -233,6 +238,50 @@ impl Framebuffer {
         self.show_cursor();
     }
 
+    pub fn cursor_position(&self) -> (usize, usize) {
+        (self.cursor_x, self.cursor_y)
+    }
+
+    pub fn set_text_cursor(&mut self, visible: bool) {
+        if !self.enabled {
+            return;
+        }
+        self.hide_cursor();
+        let x = self.origin_x + self.column * FONT_WIDTH;
+        let y = self.origin_y + self.row * FONT_HEIGHT;
+        if visible {
+            for px in 0..FONT_WIDTH {
+                self.put_pixel(x + px, y + FONT_HEIGHT - 2, 0x00FF_FFFF);
+                self.put_pixel(x + px, y + FONT_HEIGHT - 1, 0x00FF_FFFF);
+            }
+        } else {
+            self.fill_rect(x, y, FONT_WIDTH, FONT_HEIGHT, CLIENT_BACKGROUND);
+        }
+        self.show_cursor();
+    }
+
+    pub fn save_region(&self, x: usize, y: usize, width: usize, height: usize, out: &mut [u32]) {
+        for row in 0..height {
+            for column in 0..width {
+                let index = row * width + column;
+                if index < out.len() {
+                    out[index] = self.read_raw(x + column, y + row);
+                }
+            }
+        }
+    }
+
+    pub fn restore_region(&self, x: usize, y: usize, width: usize, height: usize, data: &[u32]) {
+        for row in 0..height {
+            for column in 0..width {
+                let index = row * width + column;
+                if index < data.len() {
+                    self.write_raw(x + column, y + row, data[index]);
+                }
+            }
+        }
+    }
+
     pub fn enable_cursor(&mut self, x: usize, y: usize) {
         if !self.enabled {
             return;
@@ -278,10 +327,6 @@ impl Framebuffer {
                 }
             }
         }
-    }
-
-    pub fn cursor_position(&self) -> (usize, usize) {
-        (self.cursor_x, self.cursor_y)
     }
 
     pub fn move_cursor(&mut self, dx: i32, dy: i32) {
@@ -423,11 +468,18 @@ impl Framebuffer {
         }
     }
 
+    pub fn begin_output(&mut self) {
+        self.hide_cursor();
+    }
+
+    pub fn end_output(&mut self) {
+        self.show_cursor();
+    }
+
     pub fn write_byte(&mut self, byte: u8) {
         if !self.enabled {
             return;
         }
-        self.hide_cursor();
         match byte {
             b'\n' => self.newline(),
             b'\r' => self.column = 0,
@@ -453,7 +505,6 @@ impl Framebuffer {
             }
             _ => {}
         }
-        self.show_cursor();
     }
 }
 

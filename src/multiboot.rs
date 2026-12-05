@@ -248,7 +248,7 @@ unsafe fn tag_string(tag_start: u64, size: u32) -> Option<&'static str> {
 }
 
 /// Compute the total amount of available RAM described by the map, clamped to
-/// the 4 GiB identity map used by this kernel.  Returns (bytes, largest region).
+/// the 64 GiB identity map used by this kernel.  Returns (bytes, largest region).
 pub fn available_memory(info: &BootInfo) -> (u64, u64) {
     let mut total = 0u64;
     let mut largest = 0u64;
@@ -259,8 +259,8 @@ pub fn available_memory(info: &BootInfo) -> (u64, u64) {
             }
             let start = entry.base.max(0x10_0000);
             let end = match entry.base.checked_add(entry.length) {
-                Some(end) => end.min(0x1_0000_0000),
-                None => 0x1_0000_0000,
+                Some(end) => end.min(0x10_0000_0000),
+                None => 0x10_0000_0000,
             };
             if end > start {
                 let length = end - start;

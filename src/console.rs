@@ -17,6 +17,14 @@ impl Console {
         }
     }
 
+    fn begin_output(&mut self) {
+        self.framebuffer.begin_output();
+    }
+
+    fn end_output(&mut self) {
+        self.framebuffer.end_output();
+    }
+
     fn write_byte(&mut self, byte: u8) {
         self.vga.write_byte(byte);
         self.framebuffer.write_byte(byte);
@@ -66,13 +74,19 @@ pub fn clear() {
 
 pub fn write_bytes(bytes: &[u8]) {
     let mut console = CONSOLE.lock();
+    console.begin_output();
     for &byte in bytes {
         console.write_byte(byte);
     }
+    console.end_output();
 }
 
 pub fn set_color(color: u8) {
     CONSOLE.lock().set_color(color);
+}
+
+pub fn set_text_cursor(visible: bool) {
+    let _ = with_framebuffer(|framebuffer| framebuffer.set_text_cursor(visible));
 }
 
 pub fn framebuffer_dimensions() -> Option<(usize, usize)> {
@@ -91,7 +105,9 @@ pub fn with_framebuffer<R>(callback: impl FnOnce(&mut framebuffer::Framebuffer) 
 pub fn _print(args: fmt::Arguments<'_>) {
     use fmt::Write;
     let mut console = CONSOLE.lock();
+    console.begin_output();
     let _ = console.write_fmt(args);
+    console.end_output();
 }
 
 struct EmergencyWriter;

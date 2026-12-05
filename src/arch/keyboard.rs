@@ -125,7 +125,8 @@ pub fn pop() -> Option<u8> {
 
 pub fn on_interrupt() {
     unsafe {
-        if inb(0x64) & 0x01 == 0 {
+        let status = inb(0x64);
+        if status & 0x01 == 0 || status & 0x20 != 0 {
             return;
         }
         let code = inb(0x60);
@@ -134,11 +135,13 @@ pub fn on_interrupt() {
 }
 
 /// Poll the controller in case firmware routed IRQ1 somewhere the 8259 does
-/// not see it.  Reading the output buffer is harmless if the IRQ already ran.
+/// not see it.  Only keyboard bytes are consumed here; bit 5 of the status
+/// register marks auxiliary (mouse) data, which belongs to the mouse driver.
 pub fn poll() {
     let enabled = crate::arch::interrupts::disable();
     unsafe {
-        if inb(0x64) & 0x01 != 0 {
+        let status = inb(0x64);
+        if status & 0x01 != 0 && status & 0x20 == 0 {
             let code = inb(0x60);
             handle_code(code);
         }

@@ -1,3 +1,4 @@
+use crate::acpi;
 use crate::arch::{cpu, interrupts, mouse, pit, rtc};
 use crate::console;
 use crate::desktop;
@@ -13,6 +14,7 @@ use crate::memory::{frames, heap, paging};
 use crate::ramfs;
 use crate::sched;
 use crate::selftest;
+use crate::smp;
 use crate::stockfish;
 use crate::ui;
 use crate::user;
@@ -41,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "disks",
     "ahci",
     "usb",
+    "smp",
     "storage",
     "fat",
     "fatls",
@@ -416,6 +419,7 @@ fn execute(command: &str, history: &History) {
         "disks" => disk_info(),
         "ahci" => ahci_info(),
         "usb" => usb_info(),
+        "smp" => smp_info(),
         "storage" => storage_info(),
         "fat" => fat_info(),
         "fatls" => fat_list(rest),
@@ -774,6 +778,49 @@ fn ahci_info() {
     }
 }
 
+fn smp_info() {
+    match acpi::info() {
+        Some(info) => {
+            println!(
+                "smp: {} CPU(s), {} online, BSP APIC {}, LAPIC {:#x}",
+                info.cpu_count,
+                smp::online_count(),
+                smp::bsp_apic_id(),
+                info.local_apic
+            );
+            for index in 0..info.cpu_count {
+                let cpu = info.cpus[index];
+                if !cpu.enabled {
+                    continue;
+                }
+                let role = if cpu.apic_id == smp::bsp_apic_id() {
+                    "bsp"
+                } else if smp::is_online(index) {
+                    "online"
+                } else {
+                    "offline"
+                };
+                if role == "bsp" {
+                    println!(
+                        "  cpu {} apic {} acpi {} {}",
+                        index, cpu.apic_id, cpu.acpi_id, role
+                    );
+                } else {
+                    println!(
+                        "  cpu {} apic {} acpi {} {} heartbeats {}",
+                        index,
+                        cpu.apic_id,
+                        cpu.acpi_id,
+                        role,
+                        smp::heartbeat(index)
+                    );
+                }
+            }
+        }
+        None => println!("smp: no ACPI MADT"),
+    }
+}
+
 fn usb_info() {
     match xhci::probe() {
         Some(info) => {
@@ -926,6 +973,7 @@ fn help() {
     println!("  disks             probe ATA disks");
     println!("  ahci              probe the AHCI SATA controller");
     println!("  usb               probe the xHCI USB storage device");
+    println!("  smp               show CPU/APIC topology and AP heartbeats");
     println!("  storage           show the selected persistent block device");
     println!("  fat               show the mounted FAT32 volume");
     println!("  fatls [path]      list a FAT32 directory");

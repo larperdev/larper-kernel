@@ -80,6 +80,8 @@ graphical environment.
   files, directories, delete, FAT mirror updates, and FSInfo maintenance
 - `fattest` write/read/truncate self-test; QEMU persistence tests validated
   with `fsck.fat` on both 512-byte and 4 KiB clusters
+- ACPI RSDP/RSDT/XSDT/MADT discovery, xAPIC setup, and an INIT-SIPI-SIPI
+  trampoline that brings application processors online from a 16-bit entry
 - Automated in-kernel self-test via `make test`
 
 ## Requirements
@@ -248,8 +250,11 @@ third_party/stockfish/  vendored Stockfish source (GPLv3)
   user_entry.s      ring-3 iret entry and kernel resume path
   console.rs        framebuffer + serial + VGA console
   drivers/          block selection, AHCI, xHCI, FAT32, PS/2, PCI, RTC, video
+  acpi.rs           RSDP/RSDT/XSDT/MADT discovery and CPU topology
+  smp.rs            AP stacks, INIT-SIPI-SIPI startup, online/heartbeat state
+  ap_trampoline.s   16-bit -> 32-bit -> 64-bit AP bootstrap copied to 0x8000
   memory/           frames, heap, paging, 64 GiB identity extension
-  arch/             GDT/TSS, IDT, PIC, PIT, keyboard, mouse, CPU
+  arch/             GDT/TSS, IDT, PIC, PIT, xAPIC, keyboard, mouse, CPU
 boot/                normal and self-test GRUB configs
 docs/                desktop screenshot
 scripts/             build, USB image, run, test
@@ -257,9 +262,12 @@ scripts/             build, USB image, run, test
 
 ## Design notes and limits
 
-- The OS is single-CPU.  Kernel threads are preemptively scheduled at 100 Hz
-  with round-robin selection, per-task kernel stacks, and FXSAVE state.  A
-  never-yielding worker is still preempted by the timer.
+- The scheduler is still BSP-only.  Kernel threads are preemptively scheduled
+  at 100 Hz with round-robin selection, per-task kernel stacks, and FXSAVE
+  state.  A never-yielding worker is still preempted by the timer.
+- SMP bring-up is complete for AP execution: ACPI/MADT, xAPIC, the low-memory
+  trampoline, and AP heartbeats.  Per-CPU run queues, LAPIC timers, IPIs,
+  per-CPU TSS/GDT, and IOAPIC routing are the next layer.
 - The ring-3 desktop is a scheduler task with its own kernel stack.  TSS.rsp0
   is switched with the task, so a 100 Hz timer interrupt in ring 3 can
   preempt the desktop, run a kernel thread or another user process, and
@@ -404,6 +412,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
   and ring-3 preemption counters
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
+- SMP: QEMU `-smp 4` reports four MADT CPUs; APs 1-3 come online through
+  INIT-SIPI-SIPI and their heartbeats advance; the single-CPU self-test still
+  passes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
 - xHCI USB mass storage: QEMU `usb-storage` enumerates at high speed and

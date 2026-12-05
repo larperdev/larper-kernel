@@ -93,6 +93,7 @@ pub struct BootInfo {
     pub bootloader_name: Option<&'static str>,
     mmap: Option<MemoryMap>,
     framebuffer: Option<FramebufferInfo>,
+    pub acpi_rsdp: Option<u64>,
 }
 
 impl BootInfo {
@@ -119,6 +120,7 @@ impl BootInfo {
             bootloader_name: None,
             mmap: None,
             framebuffer: None,
+            acpi_rsdp: None,
         };
 
         let mut cursor = address + 8;
@@ -145,6 +147,9 @@ impl BootInfo {
                 }
                 8 if header.size >= 38 => {
                     info.framebuffer = Some(unsafe { read_framebuffer(cursor) });
+                }
+                14 | 15 if header.size >= 28 => {
+                    info.acpi_rsdp = Some(cursor + 8);
                 }
                 6 if header.size >= 16 => {
                     let entry_size =

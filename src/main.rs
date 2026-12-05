@@ -7,6 +7,7 @@ use core::arch::global_asm;
 
 global_asm!(include_str!("boot.s"), options(att_syntax));
 
+mod acpi;
 mod arch;
 mod console;
 mod desktop;
@@ -26,6 +27,7 @@ mod ramfs;
 mod sched;
 mod selftest;
 mod shell;
+mod smp;
 mod stockfish;
 mod sync;
 mod syscall;
@@ -74,6 +76,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
 
     memory::frames::init(&boot_info);
     memory::heap::init();
+    let _ = acpi::init(&boot_info);
     ramfs::init();
     sched::init();
     ui::init();
@@ -113,8 +116,27 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     );
 
     arch::interrupts::enable();
+    smp::init();
     ui::refresh();
     println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);
+    match acpi::info() {
+        Some(info) => {
+            println!(
+                "acpi: {} CPU(s), LAPIC at {:#x}, {} online (BSP APIC {})",
+                info.cpu_count,
+                info.local_apic,
+                smp::online_count(),
+                smp::bsp_apic_id()
+            );
+            if let Some(ioapic) = info.ioapic {
+                println!(
+                    "ioapic: id {} at {:#x}, GSI base {}, RSDP {:#x}",
+                    ioapic.id, ioapic.address, ioapic.gsi_base, info.rsdp
+                );
+            }
+        }
+        None => println!("acpi: no MADT; running uniprocessor"),
+    }
     println!();
 
     if boot_info.has_arg("selftest") {

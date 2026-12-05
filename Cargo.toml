@@ -1,6 +1,6 @@
 [package]
 name = "larper-kernel"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "larper kernel: a small x86_64 operating system kernel written from scratch in Rust"
 license = "MIT"

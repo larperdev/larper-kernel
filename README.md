@@ -7,6 +7,8 @@ a ring-3 init program through an `int 0x80` syscall gate, and then runs an
 interactive kernel shell on the UEFI linear framebuffer, COM1, and the legacy
 VGA text buffer.
 
+![larper kernel](docs/larpfetch.png)
+
 There are no external crates: `no_std`, a custom linker script, custom boot
 assembly, a bitmap physical-frame allocator, and a free-list kernel heap.
 
@@ -21,7 +23,9 @@ assembly, a bitmap physical-frame allocator, and a free-list kernel heap.
 - Ring-3 init program, `int 0x80` write/ticks/exit/read-file syscalls, and return to kernel
 - Timer interrupts delivered while the CPU is running ring-3 code
 - PIT timer at 100 Hz, uptime tracking, PS/2 keyboard driver
-- UEFI/GOP linear framebuffer text console with an embedded 8x16 font
+- UEFI/GOP graphical desktop: wallpaper, top/bottom bars, framed terminal
+- PS/2 mouse driver with a live cursor and button status
+- Linear framebuffer text console with an embedded 8x16 font
 - COM1 serial console and VGA text fallback
 - CMOS real-time clock driver
 - PCI configuration-space enumeration
@@ -155,6 +159,7 @@ src/
   shell.rs          interactive command loop
   larpfetch.rs      badge art + system summary
   larpfetch_art.txt 50-column larper badge ASCII art
+  ui.rs             graphical chrome, wallpaper, status bars, mouse cursor
   selftest.rs       in-kernel runtime tests
   ramfs.rs          volatile RAM filesystem (shell + user syscall)
   syscall.rs        int 0x80 file/write/ticks/exit handlers
@@ -173,11 +178,12 @@ src/
     pic.rs          8259 PIC remap
     pit.rs          PIT timer
     rtc.rs          CMOS real-time clock
+    mouse.rs        PS/2 auxiliary-port mouse
     keyboard.rs     PS/2 scan-code set 1 driver
     cpu.rs          CPUID, CR2/CR3, reboot/shutdown
   drivers/
     ata.rs          legacy ATA PIO disk driver
-    framebuffer.rs  UEFI/GOP linear framebuffer text console
+    framebuffer.rs  framebuffer, graphics primitives, 8x16 text, cursor
     pci.rs          PCI configuration-space enumeration
     serial.rs       16550 UART
     vga.rs          VGA text-mode writer
@@ -189,6 +195,8 @@ src/
 boot/
   grub.cfg          normal GRUB menu entry
   grub-test.cfg     self-test GRUB menu entry
+docs/
+  larpfetch.png     framebuffer screenshot
 scripts/
   build.sh          build kernel, GRUB EFI binary, FAT32 image
   build-usb.sh      build the 512 MiB MBR/FAT32 USB image
@@ -226,8 +234,13 @@ scripts/
   not used to grow it.
 - ramfs is volatile: files live in the kernel heap and are lost on reboot. It
   is seeded with `/etc/motd`, `/etc/version`, and a user readme at boot.
-- The console renders through the UEFI framebuffer when GRUB supplies a tag,
-  with VGA text and COM1 as fallbacks. The 8x16 font is embedded in the kernel.
+- The console renders through the UEFI framebuffer when GRUB supplies a tag.
+  The graphical shell reserves a framed terminal area, leaving room for the
+  top bar, bottom status bar, wallpaper, and mouse cursor.
+- VGA text and COM1 remain fallbacks when no framebuffer mode is available.
+  The 8x16 font is embedded in the kernel.
+- The PS/2 mouse is polled through IRQ12 into an atomic delta; the shell's idle
+  loop applies it to the framebuffer cursor without taking locks in the IRQ.
 - The keyboard driver programs the i8042 controller for set-1 translation and
   polls the controller as a fallback if firmware routes IRQ1 away from the
   8259. The built-in Dell Latitude E5450 keyboard is an i8042 device.
@@ -251,6 +264,8 @@ scripts/
 - the CMOS RTC, PCI enumeration, and an ATA PIO sector read
 - the UEFI framebuffer tag and 8x16 text rendering (checked via VNC screendump)
 - one keypress producing one character over the i8042 path
+- graphical chrome and framebuffer capture at 800x600
+- PS/2 mouse movement and button state
 - `larpfetch` on an AHCI/q35 machine without touching legacy ATA ports
 - the PIT interrupt path at 100 Hz
 - 4 KiB higher-half mapping, translation, and TLB invalidation

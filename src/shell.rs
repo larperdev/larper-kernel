@@ -6,6 +6,7 @@ use crate::larpfetch;
 use crate::memory::{frames, heap, paging};
 use crate::ramfs;
 use crate::selftest;
+use crate::ui;
 use crate::user;
 use crate::{print, println};
 
@@ -109,6 +110,7 @@ pub fn run() -> ! {
             continue;
         }
         execute(command, &history);
+        ui::refresh();
     }
 }
 
@@ -123,6 +125,7 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
             if let Some(byte) = input::read_byte() {
                 break byte;
             }
+            ui::tick();
             interrupts::halt();
         };
 

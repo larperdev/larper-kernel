@@ -19,6 +19,7 @@ mod selftest;
 mod shell;
 mod sync;
 mod syscall;
+mod ui;
 mod user;
 
 use drivers::serial;
@@ -34,14 +35,6 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         None
     };
     console::init(boot_info.as_ref().and_then(|info| info.framebuffer()));
-
-    println!("larper kernel {}", env!("CARGO_PKG_VERSION"));
-    println!("x86_64 | no_std Rust | Multiboot2 | 4 GiB identity map");
-    match console::framebuffer_dimensions() {
-        Some((width, height)) => println!("display: {}x{} framebuffer", width, height),
-        None => println!("display: vga text / serial"),
-    }
-    println!();
 
     if magic != MULTIBOOT2_BOOTLOADER_MAGIC {
         console::emergency_line("invalid Multiboot2 magic");
@@ -60,25 +53,37 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         }
     };
 
-    if let Some(name) = boot_info.bootloader_name {
-        println!("bootloader: {}", name);
-    }
-    if let Some(cmdline) = boot_info.cmdline {
-        if !cmdline.is_empty() {
-            println!("command line: {}", cmdline);
-        }
-    }
-
     arch::gdt::init();
     arch::idt::init();
     arch::pic::init();
     arch::pit::init();
     arch::keyboard::init();
-    println!("cpu: GDT, TSS, IDT, PIC and PIT ready");
+    let mouse_ready = arch::mouse::init();
 
     memory::frames::init(&boot_info);
     memory::heap::init();
     ramfs::init();
+    ui::init();
+
+    println!("larper kernel {}", env!("CARGO_PKG_VERSION"));
+    println!("x86_64 | no_std Rust | Multiboot2 | 4 GiB identity map");
+    match console::framebuffer_dimensions() {
+        Some((width, height)) => println!("display: {}x{} framebuffer", width, height),
+        None => println!("display: vga text / serial"),
+    }
+    println!(
+        "bootloader: {}",
+        boot_info.bootloader_name.unwrap_or("unknown")
+    );
+    if let Some(cmdline) = boot_info.cmdline {
+        if !cmdline.is_empty() {
+            println!("command line: {}", cmdline);
+        }
+    }
+    println!(
+        "cpu: GDT, TSS, IDT, PIC, PIT ready (mouse: {})",
+        if mouse_ready { "yes" } else { "no" }
+    );
 
     let (usable, largest) = available_memory(&boot_info);
     let frame_stats = memory::frames::stats();
@@ -95,6 +100,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     );
 
     arch::interrupts::enable();
+    ui::refresh();
     println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);
     println!();
 

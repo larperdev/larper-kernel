@@ -33,7 +33,7 @@ impl Console {
 
     fn clear(&mut self) {
         self.vga.clear();
-        self.framebuffer.clear();
+        self.framebuffer.clear_text();
         for byte in b"\x1b[2J\x1b[H" {
             serial::write_byte(*byte);
         }
@@ -77,6 +77,15 @@ pub fn set_color(color: u8) {
 
 pub fn framebuffer_dimensions() -> Option<(usize, usize)> {
     CONSOLE.lock().framebuffer.dimensions()
+}
+
+pub fn with_framebuffer<R>(callback: impl FnOnce(&mut framebuffer::Framebuffer) -> R) -> Option<R> {
+    let mut console = CONSOLE.lock();
+    if console.framebuffer.is_enabled() {
+        Some(callback(&mut console.framebuffer))
+    } else {
+        None
+    }
 }
 
 pub fn _print(args: fmt::Arguments<'_>) {

@@ -43,9 +43,10 @@ pub fn init() {
         outb(PIC2_DATA, 0x01);
         io_wait();
 
-        // Unmask only the timer (IRQ0) and keyboard (IRQ1).
-        outb(PIC1_DATA, 0xFC);
-        outb(PIC2_DATA, 0xFF);
+        // Unmask timer (IRQ0), keyboard (IRQ1), the PIC cascade (IRQ2), and
+        // the PS/2 mouse on slave IRQ4 (IRQ12).
+        outb(PIC1_DATA, 0xF8);
+        outb(PIC2_DATA, 0xEF);
     }
 }
 

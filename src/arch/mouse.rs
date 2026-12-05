@@ -1,0 +1,142 @@
+//! PS/2 auxiliary-port mouse driver.
+
+use core::arch::asm;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+
+use crate::sync::SyncUnsafeCell;
+
+static PACKET: SyncUnsafeCell<[u8; 3]> = SyncUnsafeCell::new([0; 3]);
+static PACKET_INDEX: AtomicUsize = AtomicUsize::new(0);
+static DELTA_X: AtomicI32 = AtomicI32::new(0);
+static DELTA_Y: AtomicI32 = AtomicI32::new(0);
+static BUTTONS: AtomicU8 = AtomicU8::new(0);
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+unsafe fn outb(port: u16, value: u8) {
+    asm!(
+        "out dx, al",
+        in("dx") port,
+        in("al") value,
+        options(nomem, nostack, preserves_flags)
+    );
+}
+
+#[inline]
+unsafe fn inb(port: u16) -> u8 {
+    let value: u8;
+    asm!(
+        "in al, dx",
+        in("dx") port,
+        out("al") value,
+        options(nomem, nostack, preserves_flags)
+    );
+    value
+}
+
+unsafe fn wait_input_clear() -> bool {
+    for _ in 0..1_000_000 {
+        if inb(0x64) & 0x02 == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn wait_output_full() -> bool {
+    for _ in 0..1_000_000 {
+        if inb(0x64) & 0x01 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn controller_command(command: u8, data: Option<u8>) -> bool {
+    if !wait_input_clear() {
+        return false;
+    }
+    outb(0x64, command);
+    if let Some(data) = data {
+        if !wait_input_clear() {
+            return false;
+        }
+        outb(0x60, data);
+    }
+    true
+}
+
+unsafe fn mouse_write(value: u8) -> bool {
+    if !controller_command(0xD4, Some(value)) {
+        return false;
+    }
+    if !wait_output_full() {
+        return false;
+    }
+    inb(0x60) == 0xFA
+}
+
+pub fn init() -> bool {
+    unsafe {
+        // Enable the auxiliary PS/2 port and its interrupt.
+        if !controller_command(0xA8, None) {
+            return false;
+        }
+        if !controller_command(0x20, None) || !wait_output_full() {
+            return false;
+        }
+        let mut config = inb(0x60);
+        config &= !0x20; // enable auxiliary clock
+        config |= 0x02; // enable auxiliary interrupt
+        if !controller_command(0x60, Some(config)) {
+            return false;
+        }
+
+        if !mouse_write(0xF6) || !mouse_write(0xF4) {
+            return false;
+        }
+        ENABLED.store(true, Ordering::Release);
+    }
+    true
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+pub fn on_interrupt() {
+    let byte = unsafe { inb(0x60) };
+    let index = PACKET_INDEX.load(Ordering::Relaxed);
+    if index == 0 && byte & 0x08 == 0 {
+        return; // out of sync
+    }
+    unsafe {
+        (*PACKET.get())[index] = byte;
+    }
+    if index < 2 {
+        PACKET_INDEX.store(index + 1, Ordering::Relaxed);
+        return;
+    }
+    PACKET_INDEX.store(0, Ordering::Relaxed);
+
+    let packet = unsafe { *PACKET.get() };
+    if packet[0] & 0xC0 != 0 {
+        return; // X/Y overflow
+    }
+    let dx = packet[1] as i8 as i32;
+    let dy = -(packet[2] as i8 as i32);
+    DELTA_X.fetch_add(dx, Ordering::Relaxed);
+    DELTA_Y.fetch_add(dy, Ordering::Relaxed);
+    BUTTONS.store(packet[0] & 0x07, Ordering::Relaxed);
+}
+
+pub fn take_delta() -> (i32, i32) {
+    (
+        DELTA_X.swap(0, Ordering::Relaxed),
+        DELTA_Y.swap(0, Ordering::Relaxed),
+    )
+}
+
+pub fn buttons() -> u8 {
+    BUTTONS.load(Ordering::Relaxed)
+}

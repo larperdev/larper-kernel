@@ -1,7 +1,7 @@
-//! Linear framebuffer text console with an embedded 8x16 font.
+//! Linear framebuffer text console + small graphics primitives.
 //!
-//! GRUB supplies the framebuffer through a Multiboot2 tag.  The laptop's GOP
-//! mode is 1366x768x32 in the common case, which gives a 170x48 text grid.
+//! The same 8x16 glyphs are used for the text console and the graphical shell
+//! chrome.  The framebuffer is supplied by GRUB through a Multiboot2 tag.
 
 use core::ptr;
 
@@ -10,6 +10,23 @@ use crate::multiboot::FramebufferInfo;
 const FONT_WIDTH: usize = 8;
 const FONT_HEIGHT: usize = 16;
 const FONT: &[u8; 96 * FONT_HEIGHT] = include_bytes!("../font8x16.bin");
+
+const CURSOR_WIDTH: usize = 8;
+const CURSOR_HEIGHT: usize = 12;
+const CURSOR_BITMAP: [u8; CURSOR_HEIGHT] = [
+    0b1000_0000,
+    0b1100_0000,
+    0b1110_0000,
+    0b1111_0000,
+    0b1111_1000,
+    0b1111_1100,
+    0b1111_1110,
+    0b1111_1111,
+    0b1111_1000,
+    0b1101_1000,
+    0b1000_1100,
+    0b0000_0100,
+];
 
 pub struct Framebuffer {
     enabled: bool,
@@ -27,6 +44,15 @@ pub struct Framebuffer {
     color: u32,
     row: usize,
     column: usize,
+    origin_x: usize,
+    origin_y: usize,
+    columns: usize,
+    rows: usize,
+    cursor_x: usize,
+    cursor_y: usize,
+    cursor_enabled: bool,
+    cursor_visible: bool,
+    cursor_saved: [u32; CURSOR_WIDTH * CURSOR_HEIGHT],
 }
 
 impl Framebuffer {
@@ -47,6 +73,15 @@ impl Framebuffer {
             color: 0x00AA_AA00,
             row: 0,
             column: 0,
+            origin_x: 0,
+            origin_y: 0,
+            columns: 0,
+            rows: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            cursor_enabled: false,
+            cursor_visible: false,
+            cursor_saved: [0; CURSOR_WIDTH * CURSOR_HEIGHT],
         }
     }
 
@@ -93,7 +128,15 @@ impl Framebuffer {
         self.blue_mask = info.blue_mask;
         self.row = 0;
         self.column = 0;
+        self.origin_x = 0;
+        self.origin_y = 0;
+        self.columns = self.width / FONT_WIDTH;
+        self.rows = self.height / FONT_HEIGHT;
         self.clear();
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn dimensions(&self) -> Option<(usize, usize)> {
@@ -108,15 +151,151 @@ impl Framebuffer {
         self.color = vga_palette(attribute & 0x0F);
     }
 
+    pub fn fill_rect(&self, x: usize, y: usize, width: usize, height: usize, rgb: u32) {
+        if !self.enabled {
+            return;
+        }
+        let end_x = (x + width).min(self.width);
+        let end_y = (y + height).min(self.height);
+        for py in y..end_y {
+            for px in x..end_x {
+                self.put_pixel(px, py, rgb);
+            }
+        }
+    }
+
+    pub fn stroke_rect(&self, x: usize, y: usize, width: usize, height: usize, rgb: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.fill_rect(x, y, width, 1, rgb);
+        self.fill_rect(x, y + height.saturating_sub(1), width, 1, rgb);
+        self.fill_rect(x, y, 1, height, rgb);
+        self.fill_rect(x + width.saturating_sub(1), y, 1, height, rgb);
+    }
+
+    pub fn draw_text_at(&self, x: usize, y: usize, text: &str, rgb: u32) {
+        let mut cursor = x;
+        for byte in text.bytes() {
+            if byte == b'\n' {
+                return;
+            }
+            self.draw_glyph_at(cursor, y, byte, rgb, false);
+            cursor += FONT_WIDTH;
+        }
+    }
+
+    pub fn set_text_bounds(
+        &mut self,
+        origin_x: usize,
+        origin_y: usize,
+        columns: usize,
+        rows: usize,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let max_columns = self.width.saturating_sub(origin_x) / FONT_WIDTH;
+        let max_rows = self.height.saturating_sub(origin_y) / FONT_HEIGHT;
+        self.origin_x = origin_x;
+        self.origin_y = origin_y;
+        self.columns = columns.min(max_columns);
+        self.rows = rows.min(max_rows);
+        self.row = 0;
+        self.column = 0;
+    }
+
     pub fn clear(&mut self) {
         if !self.enabled {
             return;
         }
+        self.cursor_enabled = false;
+        self.cursor_visible = false;
         unsafe {
             ptr::write_bytes(self.base as *mut u8, 0, self.pitch * self.height);
         }
         self.row = 0;
         self.column = 0;
+    }
+
+    pub fn clear_text(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.hide_cursor();
+        let x = self.origin_x;
+        let y = self.origin_y;
+        let width = self.columns * FONT_WIDTH;
+        let height = self.rows * FONT_HEIGHT;
+        self.fill_rect(x, y, width, height, 0);
+        self.row = 0;
+        self.column = 0;
+        self.show_cursor();
+    }
+
+    pub fn enable_cursor(&mut self, x: usize, y: usize) {
+        if !self.enabled {
+            return;
+        }
+        self.cursor_enabled = true;
+        self.cursor_x = x.min(self.width.saturating_sub(1));
+        self.cursor_y = y.min(self.height.saturating_sub(1));
+        self.show_cursor();
+    }
+
+    pub fn hide_cursor(&mut self) {
+        if !self.enabled || !self.cursor_visible {
+            return;
+        }
+        for y in 0..CURSOR_HEIGHT {
+            for x in 0..CURSOR_WIDTH {
+                let index = y * CURSOR_WIDTH + x;
+                self.write_raw(
+                    self.cursor_x + x,
+                    self.cursor_y + y,
+                    self.cursor_saved[index],
+                );
+            }
+        }
+        self.cursor_visible = false;
+    }
+
+    pub fn show_cursor(&mut self) {
+        if !self.enabled || !self.cursor_enabled || self.cursor_visible {
+            return;
+        }
+        for y in 0..CURSOR_HEIGHT {
+            for x in 0..CURSOR_WIDTH {
+                let index = y * CURSOR_WIDTH + x;
+                self.cursor_saved[index] = self.read_raw(self.cursor_x + x, self.cursor_y + y);
+            }
+        }
+        self.cursor_visible = true;
+        for (y, &bits) in CURSOR_BITMAP.iter().enumerate() {
+            for x in 0..CURSOR_WIDTH {
+                if bits & (0x80 >> x) != 0 {
+                    self.put_pixel(self.cursor_x + x, self.cursor_y + y, 0x00FF_FFFF);
+                }
+            }
+        }
+    }
+
+    pub fn cursor_position(&self) -> (usize, usize) {
+        (self.cursor_x, self.cursor_y)
+    }
+
+    pub fn move_cursor(&mut self, dx: i32, dy: i32) {
+        if !self.enabled || !self.cursor_enabled {
+            return;
+        }
+        self.hide_cursor();
+        let x =
+            (self.cursor_x as i32 + dx).clamp(0, self.width.saturating_sub(CURSOR_WIDTH) as i32);
+        let y =
+            (self.cursor_y as i32 + dy).clamp(0, self.height.saturating_sub(CURSOR_HEIGHT) as i32);
+        self.cursor_x = x as usize;
+        self.cursor_y = y as usize;
+        self.show_cursor();
     }
 
     fn pack(&self, rgb: u32) -> u32 {
@@ -129,8 +308,14 @@ impl Framebuffer {
         if x >= self.width || y >= self.height {
             return;
         }
+        self.write_raw(x, y, self.pack(rgb));
+    }
+
+    fn write_raw(&self, x: usize, y: usize, value: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let offset = y * self.pitch + x * (self.bpp as usize / 8);
-        let value = self.pack(rgb);
         unsafe {
             match self.bpp {
                 32 => ptr::write_volatile((self.base + offset) as *mut u32, value),
@@ -146,48 +331,95 @@ impl Framebuffer {
         }
     }
 
-    fn draw_glyph(&self, byte: u8, row: usize, column: usize) {
+    fn read_raw(&self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        let offset = y * self.pitch + x * (self.bpp as usize / 8);
+        unsafe {
+            match self.bpp {
+                32 => ptr::read_volatile((self.base + offset) as *const u32),
+                24 => {
+                    let source = (self.base + offset) as *const u8;
+                    ptr::read_volatile(source) as u32
+                        | (ptr::read_volatile(source.add(1)) as u32) << 8
+                        | (ptr::read_volatile(source.add(2)) as u32) << 16
+                }
+                16 => ptr::read_volatile((self.base + offset) as *const u16) as u32,
+                _ => 0,
+            }
+        }
+    }
+
+    fn draw_glyph_at(
+        &self,
+        origin_x: usize,
+        origin_y: usize,
+        byte: u8,
+        rgb: u32,
+        clear_background: bool,
+    ) {
         let index = byte.wrapping_sub(0x20) as usize;
         if index >= 96 {
             return;
         }
         let glyph = &FONT[index * FONT_HEIGHT..index * FONT_HEIGHT + FONT_HEIGHT];
-        let origin_x = column * FONT_WIDTH;
-        let origin_y = row * FONT_HEIGHT;
         for (glyph_y, &bits) in glyph.iter().enumerate() {
             for glyph_x in 0..FONT_WIDTH {
-                let color = if bits & (0x80 >> glyph_x) != 0 {
-                    self.color
-                } else {
-                    0
-                };
-                self.put_pixel(origin_x + glyph_x, origin_y + glyph_y, color);
+                let lit = bits & (0x80 >> glyph_x) != 0;
+                if lit || clear_background {
+                    self.put_pixel(
+                        origin_x + glyph_x,
+                        origin_y + glyph_y,
+                        if lit { rgb } else { 0 },
+                    );
+                }
             }
         }
     }
 
+    fn draw_glyph(&self, byte: u8) {
+        self.draw_glyph_at(
+            self.origin_x + self.column * FONT_WIDTH,
+            self.origin_y + self.row * FONT_HEIGHT,
+            byte,
+            self.color,
+            true,
+        );
+    }
+
     fn scroll(&mut self) {
-        if !self.enabled {
+        if !self.enabled || self.rows == 0 || self.columns == 0 {
             return;
         }
-        let bytes = self.pitch * self.height;
-        let line = self.pitch * FONT_HEIGHT;
-        unsafe {
-            ptr::copy(
-                (self.base + line) as *const u8,
-                self.base as *mut u8,
-                bytes - line,
-            );
-            ptr::write_bytes((self.base + bytes - line) as *mut u8, 0, line);
+        let bytes_per_pixel = self.bpp as usize / 8;
+        let width = self.columns * FONT_WIDTH * bytes_per_pixel;
+        let line_height = FONT_HEIGHT;
+        for row in 0..(self.rows - 1) * line_height {
+            let source = self.base
+                + (self.origin_y + line_height + row) * self.pitch
+                + self.origin_x * bytes_per_pixel;
+            let destination =
+                self.base + (self.origin_y + row) * self.pitch + self.origin_x * bytes_per_pixel;
+            unsafe {
+                ptr::copy(source as *const u8, destination as *mut u8, width);
+            }
         }
+        self.fill_rect(
+            self.origin_x,
+            self.origin_y + (self.rows - 1) * FONT_HEIGHT,
+            self.columns * FONT_WIDTH,
+            FONT_HEIGHT,
+            0,
+        );
     }
 
     fn newline(&mut self) {
         self.column = 0;
         self.row += 1;
-        if (self.row + 1) * FONT_HEIGHT > self.height {
+        if self.row >= self.rows {
             self.scroll();
-            self.row = self.height / FONT_HEIGHT - 1;
+            self.row = self.rows.saturating_sub(1);
         }
     }
 
@@ -195,30 +427,33 @@ impl Framebuffer {
         if !self.enabled {
             return;
         }
+        self.hide_cursor();
         match byte {
             b'\n' => self.newline(),
             b'\r' => self.column = 0,
             b'\t' => {
                 let next = (self.column / 4 + 1) * 4;
-                while self.column < next.min(self.width / FONT_WIDTH) {
-                    self.write_byte(b' ');
+                while self.column < next.min(self.columns) {
+                    self.draw_glyph(b' ');
+                    self.column += 1;
                 }
             }
             0x08 => {
                 if self.column > 0 {
                     self.column -= 1;
-                    self.draw_glyph(b' ', self.row, self.column);
+                    self.draw_glyph(b' ');
                 }
             }
             byte if (0x20..0x7F).contains(&byte) => {
-                if self.column >= self.width / FONT_WIDTH {
+                if self.column >= self.columns {
                     self.newline();
                 }
-                self.draw_glyph(byte, self.row, self.column);
+                self.draw_glyph(byte);
                 self.column += 1;
             }
             _ => {}
         }
+        self.show_cursor();
     }
 }
 

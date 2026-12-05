@@ -277,6 +277,10 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
             keyboard::on_interrupt();
             pic::eoi(1);
         }
+        44 => {
+            crate::arch::mouse::on_interrupt();
+            pic::eoi(12);
+        }
         39 => {
             // Spurious IRQ7: do not send an EOI.
         }

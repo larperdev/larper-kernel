@@ -149,6 +149,7 @@ static DMA: SyncUnsafeCell<Dma> = SyncUnsafeCell::new(Dma {
 });
 
 struct Controller {
+    mmio_phys: u64,
     runtime: usize,
     doorbell: usize,
     ports: usize,
@@ -1137,6 +1138,7 @@ fn probe_inner() -> Option<Controller> {
         dma_phys(dma.event_ring.as_ptr())
     );
     let mut controller = Controller {
+        mmio_phys: bar,
         runtime,
         doorbell,
         ports: mmio + caplength + PORT_BASE,
@@ -1391,6 +1393,7 @@ pub fn read_sectors(lba: u64, count: u16, destination: &mut [u8]) -> bool {
         if lba
             .checked_add(count as u64)
             .is_none_or(|end| end > controller.sectors)
+            || ensure_mmio(controller.mmio_phys).is_none()
         {
             return false;
         }
@@ -1436,6 +1439,7 @@ pub fn write_sectors(lba: u64, count: u16, source: &[u8]) -> bool {
         if lba
             .checked_add(count as u64)
             .is_none_or(|end| end > controller.sectors)
+            || ensure_mmio(controller.mmio_phys).is_none()
         {
             return false;
         }
@@ -1461,6 +1465,14 @@ pub fn write_sectors(lba: u64, count: u16, source: &[u8]) -> bool {
 
 pub fn probe() -> Option<DiskInfo> {
     let mut controller = CONTROLLER.lock();
+    if controller
+        .as_ref()
+        .is_some_and(|controller| !controller.failed && ensure_mmio(controller.mmio_phys).is_none())
+    {
+        if let Some(controller) = controller.as_mut() {
+            controller.failed = true;
+        }
+    }
     if controller
         .as_ref()
         .is_none_or(|controller| controller.failed)

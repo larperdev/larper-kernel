@@ -22,6 +22,9 @@ const SYS_CHANNEL_CREATE: u64 = 15;
 const SYS_CHANNEL_SEND: u64 = 16;
 const SYS_CHANNEL_RECV: u64 = 17;
 const SYS_SERVICE_LOOKUP: u64 = 20;
+const SYS_FAT_READ: u64 = 29;
+const SYS_FAT_WRITE: u64 = 30;
+const SETTINGS_PATH: &[u8] = b"/larper.cfg";
 
 const DESKTOP: u32 = 0x008080;
 const WINDOW: u32 = 0xC0C0C0;
@@ -85,6 +88,22 @@ static MENU_SAVE: StaticCell<[u32; (MENU_WIDTH + SHADOW) * (MENU_HEIGHT + SHADOW
     StaticCell::new([0; (MENU_WIDTH + SHADOW) * (MENU_HEIGHT + SHADOW)]);
 
 #[inline]
+unsafe fn syscall4(number: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let mut result = number;
+    asm!(
+        "int $0x80",
+        inlateout("rax") result,
+        in("rdi") a,
+        in("rsi") b,
+        in("rdx") c,
+        in("r10") d,
+        lateout("rcx") _,
+        lateout("r11") _,
+        options(nostack)
+    );
+    result
+}
+
 unsafe fn syscall(number: u64, a: u64, b: u64, c: u64) -> u64 {
     let mut result = number;
     asm!(
@@ -656,6 +675,7 @@ impl Desktop {
     }
 
     fn run(&mut self) -> ! {
+        self.load_settings();
         self.draw_desktop();
         self.log
             .push(b"larper desktop booted in ring 3.");
@@ -798,6 +818,7 @@ impl Desktop {
         if line == b"help" {
             self.log.push(b"help  echo  start  chess  btop  about  clear  exit");
             self.log.push(b"engine  sfgo  sfmove e2e4  (Stockfish)");
+            self.log.push(b"level [1-8]  save/load the chess level");
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
@@ -810,6 +831,26 @@ impl Desktop {
             self.open_btop();
         } else if line == b"start" {
             self.open_menu();
+        } else if line == b"level" {
+            let mut text = [0u8; 16];
+            let mut length = 0;
+            push_bytes(&mut text, &mut length, b"level: ");
+            push_number(&mut text, &mut length, self.chess.game.level() as u64);
+            self.log.push(&text[..length]);
+        } else if let Some(value) = line.strip_prefix(b"level ") {
+            match core::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.trim().parse::<u8>().ok())
+            {
+                Some(level) if (1..=8).contains(&level) => {
+                    self.chess.game.set_level(level);
+                    self.save_settings();
+                    if self.chess.visible {
+                        self.redraw_chess();
+                    }
+                }
+                _ => self.log.push(b"level: use 1-8"),
+            }
         } else if line == b"engine" {
             self.engine_status();
         } else if line == b"sfgo" {
@@ -1193,6 +1234,7 @@ impl Desktop {
         let (lx, ly, lw, lh) = LEVEL_BUTTON;
         if inside(local_x, local_y, lx, ly, lw, lh) {
             self.chess.game.next_level();
+            self.save_settings();
             self.redraw_chess();
             return;
         }
@@ -1208,6 +1250,55 @@ impl Desktop {
                 self.after_chess_move();
                 self.redraw_chess();
             }
+        }
+    }
+
+    fn load_settings(&mut self) {
+        let mut buffer = [0u8; 64];
+        let length = unsafe {
+            syscall4(
+                SYS_FAT_READ,
+                SETTINGS_PATH.as_ptr() as u64,
+                SETTINGS_PATH.len() as u64,
+                buffer.as_mut_ptr() as u64,
+                buffer.len() as u64,
+            )
+        };
+        if length == u64::MAX {
+            self.log.push(b"settings: defaults");
+            return;
+        }
+        let text = &buffer[..length as usize];
+        if let Some(value) = text
+            .strip_prefix(b"level=")
+            .and_then(|value| core::str::from_utf8(value).ok())
+        {
+            if let Ok(level) = value.trim().parse::<u8>() {
+                self.chess.game.set_level(level);
+                self.log.push(b"settings: loaded chess level");
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        let mut buffer = [0u8; 16];
+        let mut length = 0;
+        push_bytes(&mut buffer, &mut length, b"level=");
+        push_number(&mut buffer, &mut length, self.chess.game.level() as u64);
+        push_bytes(&mut buffer, &mut length, b"\n");
+        let result = unsafe {
+            syscall4(
+                SYS_FAT_WRITE,
+                SETTINGS_PATH.as_ptr() as u64,
+                SETTINGS_PATH.len() as u64,
+                buffer.as_ptr() as u64,
+                length as u64,
+            )
+        };
+        if result == u64::MAX {
+            self.log.push(b"settings: save failed");
+        } else {
+            self.log.push(b"settings: saved chess level");
         }
     }
 

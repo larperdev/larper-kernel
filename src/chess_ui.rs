@@ -837,6 +837,10 @@ impl ChessGame {
         self.level = if self.level >= 8 { 1 } else { self.level + 1 };
     }
 
+    pub fn set_level(&mut self, level: u8) {
+        self.level = level.clamp(1, 8);
+    }
+
     fn set_status(&mut self, text: &[u8]) {
         let length = text.len().min(self.status.len());
         self.status[..length].copy_from_slice(&text[..length]);

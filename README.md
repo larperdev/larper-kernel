@@ -73,6 +73,9 @@ graphical environment.
 - Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
   search budgets, and the service accepts depth-only, time-only, or combined
   limits
+- Userland FAT32 persistence: `SYS_FAT_READ`/`SYS_FAT_WRITE` access the
+  selected USB/AHCI volume, and the desktop saves its chess level to
+  `/larper.cfg` so it survives a reboot
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -163,6 +166,7 @@ The first screen is the userspace environment.  Type into the terminal:
 | `echo <text>` | append text to the terminal log |
 | `start` | open the Start menu |
 | `chess` | open the windowed chess app |
+| `level [1-8]` | show or set the chess level (saved to USB storage) |
 | `sfmove <uci>` | play a move and let Stockfish reply |
 | `engine` | connect to the Stockfish service and report status |
 | `sfgo` | run a start-position Stockfish probe search |
@@ -356,6 +360,10 @@ scripts/             build, USB image, run, test
 - The btop dashboard asks the kernel for a `SysInfo` snapshot and up to 12
   task records.  `SYS_YIELD` counts time spent halted as idle, so the CPU
   percentage reflects actual work rather than time spent waiting for input.
+- xHCI MMIO is mapped on demand for the current address space before every
+  control, bulk, and probe operation.  This lets a user process enumerate and
+  write USB storage, then lets the kernel shell read it back after the process
+  exits, without a stale MMIO mapping fault.
 - The C++ demo uses the host libstdc++ headers with an explicit `std::string`
   instantiation and `bits/basic_string.tcc`, plus our `operator new/delete`
   and throw stubs.  This proves the header-heavy STL path.  It is not a full
@@ -490,6 +498,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   returns in ~560 ms on TCG (depth 1 is the first time check); depth-only
   `sfprobe 8 0` returns in ~1 s, and a 200 ms level-3 `sfmove e2e4` produces
   the real reply `c7c5` in the chess window
+- Persistence: with an emulated USB FAT32 volume, desktop `level 6` writes
+  `/larper.cfg`; kernel-shell `fatcat /larper.cfg` reads `level=6` and
+  `storage` reports the 64 MiB USB backend.  After a reboot the desktop logs
+  `settings: loaded`, `level` reports 6, and the chess window opens at
+  Level 6.  The xHCI MMIO remap fix keeps subsequent kernel USB access
+  fault-free
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

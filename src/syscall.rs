@@ -38,6 +38,8 @@ const SYS_THREAD_CREATE: u64 = 25;
 const SYS_THREAD_PARK: u64 = 26;
 const SYS_THREAD_UNPARK: u64 = 27;
 const SYS_CPU_COUNT: u64 = 28;
+const SYS_FAT_READ: u64 = 29;
+const SYS_FAT_WRITE: u64 = 30;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
@@ -160,6 +162,10 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_THREAD_PARK => u64::MAX,
         SYS_THREAD_UNPARK => crate::ap_sched::unpark(frame.rdi) as u64,
         SYS_CPU_COUNT => crate::smp::online_count() as u64,
+        SYS_FAT_READ => sys_fat_read(frame.rdi, frame.rsi as usize, frame.rdx, frame.r10 as usize),
+        SYS_FAT_WRITE => {
+            sys_fat_write(frame.rdi, frame.rsi as usize, frame.rdx, frame.r10 as usize)
+        }
         SYS_YIELD => {
             let switched = if crate::sched::started() {
                 crate::sched::yield_now()
@@ -548,6 +554,46 @@ fn sys_write(pointer: u64, length: usize) -> u64 {
     };
     console::write_bytes(bytes);
     length as u64
+}
+
+fn fat_path(pointer: u64, length: usize) -> Option<&'static str> {
+    if length == 0 || length > 127 {
+        return None;
+    }
+    let bytes = user_range(pointer, length)?;
+    core::str::from_utf8(bytes).ok()
+}
+
+fn sys_fat_read(path_pointer: u64, path_length: usize, buffer: u64, capacity: usize) -> u64 {
+    if capacity == 0 || capacity > 4096 {
+        return u64::MAX;
+    }
+    let Some(path) = fat_path(path_pointer, path_length) else {
+        return u64::MAX;
+    };
+    let Some(destination) = user_range_mut(buffer, capacity) else {
+        return u64::MAX;
+    };
+    match crate::drivers::fat32::read_file(path, 0, destination) {
+        Ok(length) => length as u64,
+        Err(_) => u64::MAX,
+    }
+}
+
+fn sys_fat_write(path_pointer: u64, path_length: usize, data_pointer: u64, length: usize) -> u64 {
+    if length > 4096 {
+        return u64::MAX;
+    }
+    let Some(path) = fat_path(path_pointer, path_length) else {
+        return u64::MAX;
+    };
+    let Some(data) = user_range(data_pointer, length) else {
+        return u64::MAX;
+    };
+    match crate::drivers::fat32::write_file(path, data) {
+        Ok(_) => 0,
+        Err(_) => u64::MAX,
+    }
 }
 
 fn sys_read_file(path_pointer: u64, path_length: usize, buffer: u64, capacity: usize) -> u64 {

@@ -601,9 +601,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   save to `/larper.game`, and survive a reboot with the exact FEN
   `... w KQkq - 2 4`; no kernel faults
 - USB-ready image: `make usb-image-nnue` produces an MBR/FAT32 disk
-  containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB and
-  2 GiB images boot through emulated xHCI USB storage with the multicore
-  engine, and the desktop level saved to `/larper.cfg` reloads after reboot
+  containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB,
+  2 GiB, and 8 GiB images boot through emulated xHCI USB storage with the
+  multicore engine, and the desktop level saved to `/larper.cfg` reloads
+  after reboot.  The 8 GiB image (matching the 8G stick) reports 16,777,216
+  sectors, writes `/larper.cfg` and `/larper.game`, and `fsck.fat` is clean
+  with 9 files and 38,997/2,092,800 clusters in use
 - USB diagnostics: `blockread 2200 128` and 100 back-to-back 4 KiB reads
   succeed through xHCI, which isolated the file-backed NNUE stall to first
   metadata access rather than transfer size.  The bulk timeout is 15 s, but
@@ -617,7 +620,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 
 The USB-ready image is an MBR/FAT32 UEFI disk; `IMAGE_SIZE_MB` defaults to
 512 MiB and can be sized to the target stick.  `make usb-image-nnue` includes
-the 132 MiB NNUE net; 512 MiB and 2 GiB images have been booted as emulated
-xHCI USB storage, the engine came up multicore, and `/larper.cfg` persisted on
-the boot volume across a reboot.  The physical stick has not been re-flashed in
-this session.
+the 132 MiB NNUE net; 512 MiB, 2 GiB, and 8 GiB images have been booted as
+emulated xHCI USB storage, the engine came up multicore, and `/larper.cfg` and
+`/larper.game` persisted on the boot volume across a reboot.  An 8 GiB image
+matching the 8G stick is built at `build/larper-usb-8g.img`; the physical stick
+has not been re-flashed in this session.

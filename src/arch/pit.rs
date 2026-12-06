@@ -25,8 +25,15 @@ pub fn init() {
     }
 }
 
+static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+
 pub fn on_interrupt() {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    LAST_TICK_MS.store(crate::arch::cpu::tsc_ms(), Ordering::Release);
+}
+
+pub fn last_tick_ms() -> u64 {
+    LAST_TICK_MS.load(Ordering::Acquire)
 }
 
 pub fn ticks() -> u64 {

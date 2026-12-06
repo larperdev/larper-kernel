@@ -96,10 +96,11 @@ graphical environment.
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
-- The BSP drives its scheduler tick from the calibrated LAPIC timer and masks
-  PIC IRQ0 once that timer starts.  Laptop PCH firmware commonly routes ISA
-  IRQs through the IOAPIC, which leaves the PIT/PIC path silent; the APs
-  already used their LAPIC timers.  Keyboard and mouse input are polled.
+- The BSP keeps the PIT IRQ0 tick that the boot calibration proves works; the
+  APs use their LAPIC timers.  `SYS_YIELD` watches the TSC age of the last
+  tick and, if no timer has fired for 20 ms, spins with interrupts enabled
+  instead of halting forever, so a firmware-silent timer cannot freeze the
+  desktop input loop.  Keyboard and mouse input are polled.
 - PS/2 auxiliary-port mouse: controller output is drained before init, the
   device gets defaults/100 Hz/4 counts-per-mm/1:1 scaling and data reporting,
   and `SYS_MOUSE` also polls the 8042 when firmware routes IRQ12 somewhere the

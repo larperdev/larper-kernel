@@ -192,10 +192,27 @@ pub fn dispatch(frame: *mut InterruptFrame) {
             };
             if !switched {
                 let start = pit::ticks();
-                unsafe {
-                    core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+                let now = crate::arch::cpu::tsc_ms();
+                let last = pit::last_tick_ms();
+                if last != 0 && now.saturating_sub(last) <= 20 {
+                    unsafe {
+                        core::arch::asm!("sti; hlt; cli", options(nomem, nostack, preserves_flags));
+                    }
+                    crate::sched::note_idle(pit::ticks().saturating_sub(start));
+                } else {
+                    // Firmware may leave both the PIT/PIC and the BSP LAPIC
+                    // timer silent.  Keep the user loop polling input rather
+                    // than halting forever with no interrupt source.
+                    unsafe {
+                        core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+                    }
+                    for _ in 0..100_000 {
+                        core::hint::spin_loop();
+                    }
+                    unsafe {
+                        core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+                    }
                 }
-                crate::sched::note_idle(pit::ticks().saturating_sub(start));
             }
             0
         }

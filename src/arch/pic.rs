@@ -15,18 +15,6 @@ unsafe fn outb(port: u16, value: u8) {
     );
 }
 
-#[inline]
-unsafe fn inb(port: u16) -> u8 {
-    let value: u8;
-    asm!(
-        "in al, dx",
-        in("dx") port,
-        out("al") value,
-        options(nomem, nostack, preserves_flags)
-    );
-    value
-}
-
 unsafe fn io_wait() {
     outb(0x80, 0);
 }
@@ -59,21 +47,6 @@ pub fn init() {
         // the PS/2 mouse on slave IRQ4 (IRQ12).
         outb(PIC1_DATA, 0xF8);
         outb(PIC2_DATA, 0xEF);
-    }
-}
-
-/// Mask one legacy PIC input.  Used when the local APIC timer replaces the
-/// PIT on the BSP, which is necessary when firmware routes ISA IRQs through
-/// the IOAPIC instead of the 8259.
-pub fn mask_irq(irq: u8) {
-    unsafe {
-        if irq < 8 {
-            let value = inb(PIC1_DATA);
-            outb(PIC1_DATA, value | (1 << irq));
-        } else if irq < 16 {
-            let value = inb(PIC2_DATA);
-            outb(PIC2_DATA, value | (1 << (irq - 8)));
-        }
     }
 }
 

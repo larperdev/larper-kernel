@@ -181,8 +181,13 @@ sync
 
 The 7,600 MiB image was verified through emulated xHCI (15,564,800 sectors),
 wrote `/larper.cfg`, and is fsck-clean apart from one reclaimable 4 KiB
-cluster.  Never point `dd` at a mounted device, at a device smaller than the
-image, or at the host disk.
+cluster.  All allocated data ends within the first 176 MiB, so a
+`count=128` (512 MiB) prefix write is sufficient; free clusters are zeroed on
+allocation.  The physical `PDU15_8G` was written this way and then booted from
+the stick itself: GRUB loaded the NNUE kernel, the module mapped, and the
+engine reported `threads 4 hash 512 cpus 4 nnue 1`
+([physical boot](docs/stick-boot.png)).  Never point `dd` at a mounted device,
+at a device smaller than the image, or at the host disk.
 
 Framebuffer boot under QEMU:
 
@@ -660,5 +665,6 @@ the 132 MiB NNUE net; 512 MiB, 2 GiB, and 8 GiB images have been booted as
 emulated xHCI USB storage, the engine came up multicore, and `/larper.cfg` and
 `/larper.game` persisted on the boot volume across a reboot.  An 8 GiB image
 matching an 8 GiB device is built at `build/larper-usb-8g.img`; the
-8,086,617,600-byte `PDU15_8G` needs the 7,600 MiB image at
-`build/larper-usb-stick.img`.
+8,086,617,600-byte `PDU15_8G` uses the 7,600 MiB image at
+`build/larper-usb-stick.img`.  The stick now boots that image and reports
+`threads 4 hash 512`.

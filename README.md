@@ -555,10 +555,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
-- USB-ready image: `make usb-image-nnue` produces a 512 MiB MBR/FAT32 disk
-  containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; booting that
-  image through emulated xHCI USB storage starts the multicore engine, and
-  the desktop level saved to `/larper.cfg` reloads after reboot
+- USB-ready image: `make usb-image-nnue` produces an MBR/FAT32 disk
+  containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB and
+  2 GiB images boot through emulated xHCI USB storage with the multicore
+  engine, and the desktop level saved to `/larper.cfg` reloads after reboot
 - USB diagnostics: `blockread 2200 128` and 100 back-to-back 4 KiB reads
   succeed through xHCI, which isolated the file-backed NNUE stall to first
   metadata access rather than transfer size.  The bulk timeout is 15 s, but
@@ -570,8 +570,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - USB recovery: a timed-out transfer re-enumerates the controller and retries
   successfully
 
-The USB-ready image is a 512 MiB MBR/FAT32 UEFI disk.  `make usb-image-nnue`
-includes the 132 MiB NNUE net; the image has been booted as emulated xHCI USB
-storage, the engine came up multicore, and `/larper.cfg` persisted on that same
-boot volume across a reboot.  The physical stick has not been re-flashed in
+The USB-ready image is an MBR/FAT32 UEFI disk; `IMAGE_SIZE_MB` defaults to
+512 MiB and can be sized to the target stick.  `make usb-image-nnue` includes
+the 132 MiB NNUE net; 512 MiB and 2 GiB images have been booted as emulated
+xHCI USB storage, the engine came up multicore, and `/larper.cfg` persisted on
+the boot volume across a reboot.  The physical stick has not been re-flashed in
 this session.

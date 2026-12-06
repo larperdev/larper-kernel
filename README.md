@@ -162,6 +162,24 @@ make test            # automated GRUB/OVMF self-test
 make test-stockfish  # automated NNUE bench + multicore AP gate
 ```
 
+### Write the USB stick
+
+The image is a complete MBR/FAT32 UEFI disk and **erases the target device**.
+Confirm the device name and size first; the tested stick is an 8 GB
+`PDU15_8G`:
+
+```sh
+IMAGE="$PWD/build/larper-usb-8g.img" IMAGE_SIZE_MB=8192 make usb-image-nnue
+lsblk -d -o NAME,SIZE,MODEL
+# Confirm the stick, for example /dev/sdX (8G, PDU15_8G), then:
+sudo dd if=build/larper-usb-8g.img of=/dev/sdX bs=4M conv=fsync status=progress
+sync
+```
+
+The 8 GiB image (`IMAGE_SIZE_MB=8192`) is verified through emulated xHCI and
+`fsck.fat`; its FAT volume leaves the rest of the stick free for saves.  Never
+point `dd` at a mounted device or the host disk.
+
 Framebuffer boot under QEMU:
 
 ```sh
@@ -599,7 +617,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   "larper chess", and `sfmove e2e4` gets a native reply
 - Soak: `sfmove e2e4`, `g1f3`, and `f1c4` each produce a Stockfish reply,
   save to `/larper.game`, and survive a reboot with the exact FEN
-  `... w KQkq - 2 4`; no kernel faults
+  `... w KQkq - 2 4`; no kernel faults.  The 8 GiB image resumed the saved
+  `1.e4 e5` position, accepted `sfmove g1f3`, and persisted Stockfish's `d6`
+  reply as `rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3`
 - USB-ready image: `make usb-image-nnue` produces an MBR/FAT32 disk
   containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB,
   2 GiB, and 8 GiB images boot through emulated xHCI USB storage with the

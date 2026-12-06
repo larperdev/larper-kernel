@@ -168,6 +168,10 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     }
 
     sched::start();
+    if boot_info.has_arg("sfmulticore") {
+        let passed = engine_service::multicore_self_test();
+        arch::cpu::qemu_exit(if passed { 0 } else { 1 });
+    }
     if boot_info.has_arg("sfbench") {
         let passed = stockfish_search::run();
         arch::cpu::qemu_exit(if passed { 0 } else { 1 });

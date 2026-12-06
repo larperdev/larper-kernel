@@ -157,7 +157,7 @@ make usb-image-nnue  # same, with boot/grub-nnue.cfg and the NNUE net
 IMAGE_SIZE_MB=8192 make usb-image-nnue  # size the FAT32 volume to the stick
 make run             # interactive QEMU serial console
 make test            # automated GRUB/OVMF self-test
-make test-stockfish  # automated 51-position NNUE bench gate
+make test-stockfish  # automated NNUE bench + multicore AP gate
 ```
 
 Framebuffer boot under QEMU:
@@ -473,8 +473,10 @@ against the Larper SDK, not run as unmodified Linux binaries.
 ## Verification
 
 `make test` boots under GRUB + OVMF and requires `SELFTEST: PASS`.
-`make test-stockfish` builds a 256 MiB NNUE image, runs the standard
-51-position depth-6 bench, and requires exactly 59,450 nodes.  The
+`make test-stockfish` builds two 256 MiB NNUE images: one runs the standard
+51-position depth-6 bench and requires exactly 59,450 nodes; the other starts
+the engine service, runs a depth-12 search, and requires the AP workers to
+have switched.  The
 userspace desktop has been verified under OVMF/VNC at 800x600 with:
 
 - Win9x-style desktop, taskbar, Start menu, and floating About window

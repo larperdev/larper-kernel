@@ -1039,8 +1039,13 @@ fn write_named_entry(
     name: &str,
     field: &[u8; 11],
     entry: &[u8; 32],
+    write_lfn: bool,
     directory_clusters: &mut u32,
 ) -> Result<(), Error> {
+    if !write_lfn {
+        let location = find_free_run(volume, directory, 1, directory_clusters)?;
+        return write_entry(location, entry);
+    }
     let mut long_entries = [[0u8; 32]; 20];
     let count = lfn_entries(name, field, &mut long_entries)?;
     let mut location = find_free_run(volume, directory, count + 1, directory_clusters)?;
@@ -1121,7 +1126,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
             attr: found.entry.attr,
         }
     } else {
-        let (field, flags, _) = new_name.ok_or(Error::Unsupported)?;
+        let (field, flags, write_lfn) = new_name.ok_or(Error::Unsupported)?;
         let entry = make_entry(field, flags, ATTR_ARCHIVE, first_cluster, data.len() as u32);
         if let Err(error) = write_named_entry(
             &volume,
@@ -1129,6 +1134,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
             name,
             &field,
             &entry,
+            write_lfn,
             &mut directory_clusters,
         ) {
             if first_cluster >= 2 {
@@ -1164,7 +1170,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
     if find(&volume, parent.cluster, name)?.is_some() {
         return Err(Error::Invalid);
     }
-    let (field, flags, _) = short_alias(&volume, parent.cluster, name)?;
+    let (field, flags, write_lfn) = short_alias(&volume, parent.cluster, name)?;
     let cluster = allocate_cluster(&volume)?;
     let mut directory_clusters = 0u32;
     if let Err(error) = zero_cluster(&volume, cluster) {
@@ -1193,6 +1199,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
         name,
         &field,
         &entry,
+        write_lfn,
         &mut directory_clusters,
     ) {
         let _ = free_chain(&volume, cluster);

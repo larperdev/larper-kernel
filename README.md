@@ -430,9 +430,9 @@ scripts/             build, USB image, run, test
 - FAT32 is the persistent filesystem.  It supports bare FAT32 volumes and MBR
   partitions, 512-byte sectors, LFN lookup, multi-cluster read/write,
   directory create/remove, FAT mirror updates, and FSInfo maintenance.
-  Long-name creation writes a unique short alias and checksummed LFN entries
-  for files and directories; timestamps (entries are stamped 1980-01-01), GPT,
-  exFAT, and journaling are not implemented.
+  Plain 8.3 names use a single short directory entry; long names get a unique
+  short alias plus checksummed LFN entries.  Timestamps (entries are stamped
+  1980-01-01), GPT, exFAT, and journaling are not implemented.
 - Storage prefers a USB xHCI mass-storage device, then AHCI.  xHCI currently
   handles directly attached bulk-only devices; hubs, EHCI, UAS, hotplug, and
   interrupt-driven I/O are not implemented.  A failed USB transfer triggers

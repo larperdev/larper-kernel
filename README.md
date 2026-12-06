@@ -325,10 +325,11 @@ scripts/             build, USB image, run, test
   stacks, LAPIC timers, CR3 switching, and round-robin scheduling.  AP user
   syscalls cover ticks, yield, exit, park/unpark, CPU count, and serial
   debug output; a fixed-delivery IPI wakes a parked worker as soon as the
-  main thread posts work.  Thread creation maps a per-thread stack into an existing
-  process address space and pins the helper to an AP; the Stockfish service
-  uses this for multicore search.  mmap and file descriptors remain
-  CPU-0-only, and AP task slots are not reaped yet (16 slots).
+  main thread posts work.  Thread creation maps a per-thread stack into an
+  existing process address space and pins the helper to an AP; the Stockfish
+  service uses this for multicore search.  mmap and file descriptors remain
+  CPU-0-only, and AP task slots are not reaped yet (16 slots, so the engine
+  caps at 16 search threads).
 - The syscall/scheduler ownership on CPU 0 is still the original single-CPU
   path.  A vector-65 reschedule IPI wakes parked AP workers; IOAPIC routing
   and unified cross-CPU process state are next.
@@ -513,6 +514,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   registers the `engine` service, and answers probe searches; desktop `sfgo`
   returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
   produces a real Stockfish reply (`e7e5`) in the chess window
+- Large guests: a 6 GiB QEMU guest reports 6137 MiB usable with 5997 MiB free
+  in frames, runs the 16 MiB single-thread bench, and completes a multicore
+  depth-12 probe
+- High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`
+  creates 15; the engine reports ready and parks every worker within the
+  16 AP task slots and 320 MiB heap
 - SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
   on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
   34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks

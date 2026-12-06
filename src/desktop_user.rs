@@ -1139,7 +1139,12 @@ impl Desktop {
         screen.fill(x + 8, y + 9, 8, 8, GOLD);
         screen.fill(x + 8, y + 9, 4, 4, 0x000080);
         screen.fill(x + 12, y + 13, 4, 4, 0x000080);
-        screen.text(x + 24, y + 5, b"larper chess", TITLE_TEXT);
+        let title: &[u8] = if self.engine.channel >= 0 {
+            b"larper chess - Stockfish"
+        } else {
+            b"larper chess"
+        };
+        screen.text(x + 24, y + 5, title, TITLE_TEXT);
         screen.bevel(x + CHESS_WIDTH - 24, y + 5, 16, 14, WINDOW, true);
         screen.text(x + CHESS_WIDTH - 20, y + 3, b"x", BLACK);
 
@@ -1543,9 +1548,10 @@ impl Desktop {
             self.engine.last_lookup = ticks;
             if self.engine_lookup() {
                 self.log.push(b"engine: Stockfish service connected");
-                if !self.btop
+                if self.chess.visible {
+                    self.redraw_chess();
+                } else if !self.btop
                     && !self.about.visible
-                    && !self.chess.visible
                     && !self.menu.visible
                 {
                     self.redraw_terminal();

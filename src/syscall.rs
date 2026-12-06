@@ -99,6 +99,10 @@ struct UserSysInfo {
     ramfs_files: u64,
     ramfs_used: u64,
     ramfs_total: u64,
+    online_cpus: u64,
+    ap_tasks: u64,
+    ap_ticks: u64,
+    ap_switches: u64,
 }
 
 #[repr(C)]
@@ -273,6 +277,7 @@ fn sys_sysinfo(pointer: u64) -> u64 {
     let memory = frames::stats();
     let heap = heap::stats();
     let ramfs = crate::ramfs::stats();
+    let ap = crate::ap_sched::stats();
     let idle = scheduler.idle_ticks.min(ticks);
     let cpu_permille = ((ticks - idle) * 1000).checked_div(ticks).unwrap_or(0);
     let info = UserSysInfo {
@@ -291,6 +296,10 @@ fn sys_sysinfo(pointer: u64) -> u64 {
         ramfs_files: ramfs.0 as u64,
         ramfs_used: ramfs.1 as u64,
         ramfs_total: ramfs.2 as u64,
+        online_cpus: crate::smp::online_count() as u64,
+        ap_tasks: ap.tasks as u64,
+        ap_ticks: ap.ticks,
+        ap_switches: ap.switches,
     };
     let bytes = unsafe {
         core::slice::from_raw_parts(

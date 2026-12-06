@@ -169,6 +169,10 @@ struct SysInfo {
     ramfs_files: u64,
     ramfs_used: u64,
     ramfs_total: u64,
+    online_cpus: u64,
+    ap_tasks: u64,
+    ap_ticks: u64,
+    ap_switches: u64,
 }
 
 impl SysInfo {
@@ -189,6 +193,10 @@ impl SysInfo {
             ramfs_files: 0,
             ramfs_used: 0,
             ramfs_total: 0,
+            online_cpus: 0,
+            ap_tasks: 0,
+            ap_ticks: 0,
+            ap_switches: 0,
         }
     }
 }
@@ -1913,7 +1921,7 @@ impl Desktop {
         let cpu = self.btop_load
             [(self.btop_load_index + BTOP_SAMPLES - 1) % BTOP_SAMPLES]
             as usize;
-        screen.text(x + 8, y + 28, b"CPU", label);
+        screen.text(x + 8, y + 28, b"BSP", label);
         screen.fill(x + 48, y + 28, width.saturating_sub(160), 12, 0x202020);
         screen.fill(
             x + 48,
@@ -2028,16 +2036,27 @@ impl Desktop {
             dim,
         );
 
-        screen.text(x + 8, y + 180, b"PID", label);
-        screen.text(x + 48, y + 180, b"NAME", label);
-        screen.text(x + 168, y + 180, b"KIND", label);
-        screen.text(x + 224, y + 180, b"STATE", label);
-        screen.text(x + 312, y + 180, b"TICKS", label);
-        screen.text(x + 392, y + 180, b"SWITCH", label);
-        let rows = ((height.saturating_sub(220)) / 16).min(self.btop_task_count).min(8);
+        screen.text(x + 8, y + 168, b"cores", label);
+        let cores_text = format_number(self.btop_info.online_cpus, &mut number);
+        screen.text(x + 64, y + 168, cores_text, text);
+        screen.text(x + 104, y + 168, b"AP tasks", label);
+        let ap_tasks_text = format_number(self.btop_info.ap_tasks, &mut number2);
+        screen.text(x + 184, y + 168, ap_tasks_text, text);
+        screen.text(x + 240, y + 168, b"AP ticks", label);
+        let ap_ticks_text = format_number(self.btop_info.ap_ticks, &mut number);
+        screen.text(x + 320, y + 168, ap_ticks_text, text);
+        screen.text(x + 8, y + 196, b"PID", label);
+        screen.text(x + 48, y + 196, b"NAME", label);
+        screen.text(x + 168, y + 196, b"KIND", label);
+        screen.text(x + 224, y + 196, b"STATE", label);
+        screen.text(x + 312, y + 196, b"TICKS", label);
+        screen.text(x + 392, y + 196, b"SWITCH", label);
+        let rows = ((height.saturating_sub(236)) / 16)
+            .min(self.btop_task_count)
+            .min(8);
         for row in 0..rows {
             let task = self.btop_tasks[row];
-            let row_y = y + 196 + row * 16;
+            let row_y = y + 212 + row * 16;
             let id_text = format_number(task.id, &mut number);
             screen.text(x + 8, row_y, id_text, text);
             let name_len = (task.name_len as usize).min(task.name.len());

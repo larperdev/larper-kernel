@@ -505,6 +505,35 @@ pub fn add_work(amount: u64) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Stats {
+    pub tasks: usize,
+    pub ticks: u64,
+    pub switches: u64,
+}
+
+pub fn stats() -> Stats {
+    let mut ticks = 0u64;
+    for counter in CPU_TICKS.iter().skip(1) {
+        ticks = ticks.saturating_add(counter.load(Ordering::Relaxed));
+    }
+    let tasks = TASKS.lock();
+    let mut count = 0usize;
+    let mut switches = 0u64;
+    for task in tasks.iter() {
+        if task.state == State::Unused || task.state == State::Dead {
+            continue;
+        }
+        count += 1;
+        switches = switches.saturating_add(task.switches);
+    }
+    Stats {
+        tasks: count,
+        ticks,
+        switches,
+    }
+}
+
 pub fn cpu_ticks(cpu: usize) -> u64 {
     if cpu < MAX_CPUS {
         CPU_TICKS[cpu].load(Ordering::Relaxed)

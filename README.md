@@ -49,9 +49,9 @@ graphical environment.
 - Kernel message channels and a service registry: named services, fixed-size
   FIFO messages, ownership and close-on-exit; an isolated C client discovers
   the kernel `echo` service and exchanges messages with it
-- btop-style system dashboard in the terminal: live CPU load, a 48-sample
-  graph, memory usage, heap/ramfs stats, scheduler counters, and a task table
-  with kind/state/runtime/switches
+- btop-style system dashboard in the terminal: BSP CPU load with a 48-sample
+  graph, online core count, AP task/switch/runtime counters, memory usage,
+  heap/ramfs stats, scheduler counters, and a BSP task table
 - `SYS_SYSINFO` and `SYS_TASKS` expose kernel memory, scheduler, and task data
   to userland; idle ticks make the CPU percentage meaningful
 - Actual Stockfish 17 move-generation core vendored under GPLv3, with a
@@ -500,9 +500,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   service blocked
 - Stockfish core perft in ring 3:
   `perft 1 = 20`, `perft 2 = 400`, `perft 3 = 8902`, `perft 4 = 197281`
-- Btop: 100% CPU while a worker runs, 63% long-run average, five tasks
+- Btop: 100% BSP CPU while a worker runs, 63% long-run average, five tasks
   (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
-  and ring-3 preemption counters
+  and ring-3 preemption counters.  After a multicore `sfgo`, the dashboard
+  shows `cores 4`, `AP tasks 3`, and live `AP ticks` for the engine workers
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 - SMP: QEMU `-smp 4` reports four MADT CPUs; APs 1-3 come online through
   INIT-SIPI-SIPI; `apspawn` starts workers on each AP; with two workers per

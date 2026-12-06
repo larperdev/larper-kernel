@@ -692,12 +692,22 @@ impl Desktop {
 
     fn run(&mut self) -> ! {
         unsafe { syscall(SYS_GRAPHICS, 1, 0, 0) };
-        self.load_settings();
-        self.load_game();
+        // Paint before touching USB storage.  On real hardware the first FAT
+        // access can wait on a controller reset; the user must see the desktop
+        // and know that settings are still loading rather than a frozen
+        // boot console.
         self.draw_desktop();
         self.log
             .push(b"larper desktop booted in ring 3.");
         self.log.push(b"type help, about, clear, or exit.");
+        self.log.push(b"loading saved settings...");
+        self.redraw_terminal();
+        self.draw_taskbar();
+        self.cursor.show(&self.screen);
+
+        self.load_settings();
+        self.load_game();
+        self.draw_desktop();
         self.redraw_terminal();
         self.draw_taskbar();
         self.cursor.show(&self.screen);

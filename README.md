@@ -32,10 +32,12 @@ graphical environment.
 - Start menu with **Larper terminal**, **About larper**, and **Exit to kernel**
 - Floating About window: draggable, closable, and resizable from its lower-right
   grip; the Start menu is a second floating layer
-- Userspace terminal with `help`, `echo`, `start`, `chess`, `about`, `clear`, and `exit`
+- Userspace terminal with `help`, `echo`, `start`, `chess`, `level`, `save`,
+  `engine`, `sfgo`, `sfmove`, `about`, `clear`, and `exit`
 - Windowed chess app with original pixel-art pieces and board, click-to-move,
   castling, en passant, queen promotion, check/checkmate/stalemate detection,
-  New/Level controls, and an 8-level alpha-beta engine
+  New/Level controls, Stockfish NNUE over IPC when the net module is present,
+  and a native alpha-beta fallback otherwise
 - Freestanding C runtime and a real per-process anonymous `mmap` heap; a C
   hello-world app runs in its own address space, verifies 16 KiB of heap,
   mallocs, prints through the kernel console, and exits with status 0

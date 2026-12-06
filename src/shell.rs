@@ -1219,8 +1219,10 @@ fn help() {
     println!("  fatwrite <p> <t>  create or overwrite a FAT32 file");
     println!("  fatmkdir <path>   create a FAT32 directory");
     println!("  fatrm <path>      delete a FAT32 file or empty directory");
-    println!("  fattest           run the FAT32 read/write self-test");
+    println!("  fattest           run the FAT32/LFN read-write self-test");
     println!("  hexdump [lba]     hex dump a 512-byte ATA sector");
+    println!("  blockread <lba> <n>   read up to 128 sectors and show the first bytes");
+    println!("  blockstress <lba> <n> <iterations> [ms]  repeated block-read stress");
     println!("  vm                page-table and higher-half info");
     println!("  cpu               CPU vendor, model and features");
     println!("  ticks             raw PIT tick counter");

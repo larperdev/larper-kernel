@@ -111,14 +111,16 @@ unsafe fn table_if_present(entry: u64) -> Option<*mut PageTable> {
 }
 
 /// PML4 entries owned by a user address space rather than shared with the
-/// kernel: code/stack, framebuffer window, and the anonymous heap.
+/// kernel: code/stack, framebuffer, anonymous heap, and the per-thread stack
+/// window.
 fn user_pml4_index(index: usize) -> bool {
     index == pml4_index(HIGHER_HALF)
         || index == pml4_index(0xFFFF_9000_0000_0000)
         || index == pml4_index(0xFFFF_A000_0000_0000)
+        || index == pml4_index(0xFFFF_B000_0000_0000)
 }
 
-/// Create a process PML4 that shares every kernel mapping except the three
+/// Create a process PML4 that shares every kernel mapping except the
 /// user-owned windows.
 pub fn create_address_space() -> Option<u64> {
     let root = frames::alloc_frame()?;

@@ -9,7 +9,7 @@ use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ord
 
 use crate::acpi::MAX_CPUS;
 use crate::arch::{apic, cpu, gdt, interrupts};
-use crate::sync::{SpinLock, SyncUnsafeCell};
+use crate::sync::{IrqSpinLock, SyncUnsafeCell};
 
 /// One scheduler slot per possible application processor.  The engine may
 /// create one helper thread per online AP.
@@ -113,8 +113,8 @@ struct StackArena {
 static STACKS: SyncUnsafeCell<StackArena> = SyncUnsafeCell::new(StackArena {
     bytes: [[0; STACK_SIZE]; MAX_AP_TASKS],
 });
-static TASKS: SpinLock<[ApTask; MAX_AP_TASKS]> =
-    SpinLock::new([const { ApTask::new() }; MAX_AP_TASKS]);
+static TASKS: IrqSpinLock<[ApTask; MAX_AP_TASKS]> =
+    IrqSpinLock::new([const { ApTask::new() }; MAX_AP_TASKS]);
 static CPU_CURRENT: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(usize::MAX) }; MAX_CPUS];
 static CPU_TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static IDLE_RSP: SyncUnsafeCell<[u64; MAX_CPUS]> = SyncUnsafeCell::new([0; MAX_CPUS]);
@@ -317,7 +317,11 @@ pub fn unpark(id: u64) -> bool {
 
 pub fn on_reschedule() {
     let cpu = crate::smp::current_index();
-    if cpu == 0 || cpu >= MAX_CPUS || !STARTED.load(Ordering::Acquire) {
+    if cpu == 0
+        || cpu >= MAX_CPUS
+        || !STARTED.load(Ordering::Acquire)
+        || crate::smp::preempt_count() != 0
+    {
         return;
     }
     schedule(cpu);
@@ -367,6 +371,7 @@ fn exit_current(cpu: usize, index: usize) -> ! {
     };
     CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
     let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
+    gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
     crate::arch::cpu::write_cr3(KERNEL_CR3.load(Ordering::Acquire));
     let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
     unsafe {
@@ -389,7 +394,7 @@ pub fn on_timer() {
         let mut tasks = TASKS.lock();
         tasks[current].runtime_ticks = tasks[current].runtime_ticks.wrapping_add(1);
     }
-    if !STARTED.load(Ordering::Acquire) {
+    if !STARTED.load(Ordering::Acquire) || crate::smp::preempt_count() != 0 {
         return;
     }
     schedule(cpu);
@@ -429,6 +434,8 @@ fn schedule(cpu: usize) {
                 let old_fx = ptr::addr_of_mut!(task.fx.bytes) as *mut u8;
                 let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
                 let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
+                gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
+                crate::arch::cpu::write_cr3(KERNEL_CR3.load(Ordering::Acquire));
                 drop(tasks);
                 unsafe {
                     task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
@@ -442,7 +449,6 @@ fn schedule(cpu: usize) {
     let next_rsp = tasks[next].saved_rsp;
     let next_fx = ptr::addr_of!(tasks[next].fx.bytes) as *const u8;
     let (old_rsp, old_fx) = if current < MAX_AP_TASKS {
-        tasks[current].state = State::Ready;
         (
             ptr::addr_of_mut!(tasks[current].saved_rsp),
             ptr::addr_of_mut!(tasks[current].fx.bytes) as *mut u8,

@@ -3,11 +3,13 @@ use core::fmt;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// A tiny interrupt-agnostic spin lock.
+/// A tiny spin lock that also defers task switching while held.
 ///
-/// Interrupt handlers in this kernel never take locks that the main thread can
-/// hold, so a plain spin lock is sufficient.  The console panic path bypasses
-/// this lock entirely to stay usable after a fault.
+/// The BSP and AP schedulers can preempt tasks, so a lock held by a suspended
+/// task would deadlock any other task that spins waiting for it with
+/// interrupts disabled.  The guard keeps the local CPU running the holder
+/// until unlock, without disabling interrupts; IRQ-reachable locks must use
+/// `IrqSpinLock` instead.
 pub struct SpinLock<T> {
     locked: AtomicBool,
     data: UnsafeCell<T>,
@@ -24,6 +26,7 @@ impl<T> SpinLock<T> {
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
+        let preempt = crate::smp::preempt_disable();
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -31,16 +34,23 @@ impl<T> SpinLock<T> {
         {
             core::hint::spin_loop();
         }
-        SpinLockGuard { lock: self }
+        SpinLockGuard {
+            lock: self,
+            _preempt: preempt,
+        }
     }
 
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
+        let preempt = crate::smp::preempt_disable();
         if self
             .locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            Some(SpinLockGuard { lock: self })
+            Some(SpinLockGuard {
+                lock: self,
+                _preempt: preempt,
+            })
         } else {
             None
         }
@@ -49,6 +59,7 @@ impl<T> SpinLock<T> {
 
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    _preempt: crate::smp::PreemptGuard,
 }
 
 impl<T> Deref for SpinLockGuard<'_, T> {

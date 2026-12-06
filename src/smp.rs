@@ -6,7 +6,7 @@
 
 use core::arch::asm;
 use core::ptr;
-use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::acpi::{self, MAX_CPUS};
 use crate::arch::{apic, cpu, gdt, idt, interrupts, pit};
@@ -30,6 +30,40 @@ static AP_INDEX: SyncUnsafeCell<[u8; 256]> = SyncUnsafeCell::new([0xFF; 256]);
 static ONLINE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static BSP_APIC_ID: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+static INDEX_READY: AtomicBool = AtomicBool::new(false);
+static PREEMPT_COUNT: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+
+/// Keeps the local scheduler from switching tasks while a short kernel
+/// critical section is in progress.  Interrupts stay enabled, so timer
+/// deadlines and device IRQs keep working; only task switching is deferred.
+pub struct PreemptGuard {
+    cpu: usize,
+}
+
+impl Drop for PreemptGuard {
+    fn drop(&mut self) {
+        self::PREEMPT_COUNT[self.cpu].fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub fn preempt_disable() -> PreemptGuard {
+    let cpu = if INDEX_READY.load(Ordering::Acquire) {
+        current_index()
+    } else {
+        0
+    };
+    PREEMPT_COUNT[cpu].fetch_add(1, Ordering::AcqRel);
+    PreemptGuard { cpu }
+}
+
+pub fn preempt_count() -> u32 {
+    let cpu = if INDEX_READY.load(Ordering::Acquire) {
+        current_index()
+    } else {
+        0
+    };
+    PREEMPT_COUNT[cpu].load(Ordering::Acquire)
+}
 
 core::arch::global_asm!(include_str!("ap_trampoline.s"), options(att_syntax));
 
@@ -147,6 +181,7 @@ pub fn init() {
             }
         }
     }
+    INDEX_READY.store(true, Ordering::Release);
 
     let start = ptr::addr_of!(ap_trampoline_start) as usize;
     let end = ptr::addr_of!(ap_trampoline_end) as usize;

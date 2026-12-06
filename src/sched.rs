@@ -655,7 +655,9 @@ pub fn on_timer_tick(from_user: bool) {
                 task.wake_tick = 0;
             }
         }
-        schedule_locked(true, from_user);
+        if crate::smp::preempt_count() == 0 {
+            schedule_locked(true, from_user);
+        }
     }
 }
 

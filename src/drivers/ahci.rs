@@ -9,7 +9,8 @@ use crate::drivers::pci;
 use crate::memory::paging;
 use crate::sync::{SpinLock, SyncUnsafeCell};
 
-const MMIO_BASE: u64 = 0xFFFF_B000_0000_0000;
+// Keep MMIO out of USER_THREAD_STACKS (0xFFFF_B000_0000_0000).
+const MMIO_BASE: u64 = 0xFFFF_E000_0000_0000;
 const MMIO_SIZE: usize = 0x2000;
 const CAP: usize = 0x00;
 const GHC: usize = 0x04;

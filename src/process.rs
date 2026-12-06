@@ -49,6 +49,11 @@ fn cleanup(image: &Image) {
         frames::free_frame(frame);
     }
     paging::free_user_range(image.root, user::USER_HEAP, user::USER_HEAP_SIZE);
+    paging::free_user_range(
+        image.root,
+        user::USER_THREAD_STACKS,
+        user::USER_THREAD_STACK_SIZE * user::USER_THREAD_STACK_SLOTS as u64,
+    );
     paging::destroy_address_space(image.root);
 }
 

@@ -101,9 +101,21 @@ struct Found {
 }
 
 static VOLUME: SpinLock<Option<Volume>> = SpinLock::new(None);
+/// Serializes whole-file transactions.  This must not be an IrqSpinLock: the
+/// critical section spans block I/O, and masking interrupts would freeze the
+/// timer and input.  The preempt guard in SpinLock keeps the BSP on the holder.
+static TRANSACTION: SpinLock<()> = SpinLock::new(());
 
 fn read_lba(lba: u64, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
     if block::read_sectors(lba, 1, buffer) {
+        Ok(())
+    } else {
+        Err(Error::Io)
+    }
+}
+
+fn flush() -> Result<(), Error> {
+    if block::flush() {
         Ok(())
     } else {
         Err(Error::Io)
@@ -1058,6 +1070,7 @@ fn write_named_entry(
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
+    let _transaction = TRANSACTION.lock();
     let volume = mounted()?;
     let (parent_path, name) = split_path(path)?;
     let parent = stat(&volume, parent_path)?;
@@ -1116,10 +1129,16 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
 
     let mut freed = 0u32;
     let entry = if let Some(found) = existing {
-        if found.entry.cluster >= 2 {
-            freed = free_chain(&volume, found.entry.cluster)?;
-        }
+        // Make the staged data and its FAT chain durable before the directory
+        // entry starts pointing at it.  Only then is the old chain garbage.
+        flush()?;
         update_entry(found.location, first_cluster, data.len() as u32)?;
+        flush()?;
+        if found.entry.cluster >= 2 {
+            if let Ok(count) = free_chain(&volume, found.entry.cluster) {
+                freed = count;
+            }
+        }
         Entry {
             cluster: first_cluster,
             size: data.len() as u32,
@@ -1142,6 +1161,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
             }
             return Err(error);
         }
+        flush()?;
         Entry {
             cluster: first_cluster,
             size: data.len() as u32,
@@ -1153,11 +1173,13 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
         .free_clusters
         .saturating_sub(allocated.saturating_add(directory_clusters))
         .saturating_add(freed);
-    update_fsinfo(&volume, free)?;
+    let _ = update_fsinfo(&volume, free);
+    let _ = flush();
     Ok(entry)
 }
 
 pub fn create_dir(path: &str) -> Result<Entry, Error> {
+    let _transaction = TRANSACTION.lock();
     let volume = mounted()?;
     let (parent_path, name) = split_path(path)?;
     if name.is_empty() || name == "." || name == ".." {
@@ -1205,10 +1227,12 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
         let _ = free_chain(&volume, cluster);
         return Err(error);
     }
+    flush()?;
     let free = volume
         .free_clusters
         .saturating_sub(1u32.saturating_add(directory_clusters));
-    update_fsinfo(&volume, free)?;
+    let _ = update_fsinfo(&volume, free);
+    let _ = flush();
     Ok(Entry {
         cluster,
         size: 0,
@@ -1217,6 +1241,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
 }
 
 pub fn remove(path: &str) -> Result<(), Error> {
+    let _transaction = TRANSACTION.lock();
     let volume = mounted()?;
     let (parent_path, name) = split_path(path)?;
     let parent = stat(&volume, parent_path)?;
@@ -1251,16 +1276,20 @@ pub fn remove(path: &str) -> Result<(), Error> {
             return Err(Error::Invalid);
         }
     }
-    let mut freed = 0u32;
-    if found.entry.cluster >= 2 {
-        freed = free_chain(&volume, found.entry.cluster)?;
-    }
     for location in found.lfn_locations.iter().take(found.lfn_count) {
         delete_entry(*location)?;
     }
     delete_entry(found.location)?;
+    flush()?;
+    let mut freed = 0u32;
+    if found.entry.cluster >= 2 {
+        if let Ok(count) = free_chain(&volume, found.entry.cluster) {
+            freed = count;
+        }
+    }
     let free = volume.free_clusters.saturating_add(freed);
-    update_fsinfo(&volume, free)?;
+    let _ = update_fsinfo(&volume, free);
+    let _ = flush();
     Ok(())
 }
 

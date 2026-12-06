@@ -190,13 +190,21 @@ unsafe fn issue(
     cfis.add(12).write(count as u8);
     cfis.add(13).write((count >> 8) as u8);
 
-    let prdt = (table + 0x80) as *mut u32;
-    prdt.write(data as u32);
-    prdt.add(1).write((data >> 32) as u32);
-    let byte_count = bytes.clamp(1, 65536) - 1;
-    prdt.add(3).write((byte_count as u32) & 0x3F_FFFF);
+    let slots = if bytes == 0 { 0 } else { 1 };
+    if slots != 0 {
+        let prdt = (table + 0x80) as *mut u32;
+        prdt.write(data as u32);
+        prdt.add(1).write((data >> 32) as u32);
+        let byte_count = bytes.clamp(1, 65536) - 1;
+        prdt.add(3).write((byte_count as u32) & 0x3F_FFFF);
+    }
 
-    header.write(5 | (1 << 16) | if write { 1 << 6 } else { 0 } | (1 << 7));
+    header.write(
+        slots
+            | if slots != 0 { 1 << 16 } else { 0 }
+            | if write && slots != 0 { 1 << 6 } else { 0 }
+            | (1 << 7),
+    );
     header.add(1).write(0);
     header.add(2).write(table as u32);
     header.add(3).write((table >> 32) as u32);
@@ -382,6 +390,28 @@ pub fn write_sectors(lba: u64, count: u16, source: &[u8]) -> bool {
             count,
             true,
             bytes,
+        )
+    }
+}
+
+/// Flush the drive's write cache (ATA FLUSH CACHE EXT, 0xEA).
+pub fn flush() -> bool {
+    let mut controller = CONTROLLER.lock();
+    let Some(controller) = controller.as_mut() else {
+        return false;
+    };
+    if ensure_mmio(controller.abar_phys).is_none() {
+        return false;
+    }
+    unsafe {
+        issue(
+            controller.abar + PORT_BASE,
+            controller.port,
+            0xEA,
+            0,
+            0,
+            false,
+            0,
         )
     }
 }

@@ -82,6 +82,11 @@ graphical environment.
 - Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
   search budgets, and the service accepts depth-only, time-only, or combined
   limits
+- Durable FAT32 writes: a whole-file transaction is serialized, staged data
+  and FAT links are flushed before the directory entry is committed, and the
+  old chain is freed only afterwards.  AHCI uses FLUSH CACHE EXT and USB
+  mass storage uses SCSI SYNCHRONIZE CACHE; FSInfo is advisory and updated
+  last.  A failed flush is reported instead of claiming a durable save.
 - Userland FAT32 persistence: `SYS_FAT_READ`/`SYS_FAT_WRITE` access the
   selected USB/AHCI volume; the desktop saves its chess level and window
   position to `/larper.cfg`, and the current game FEN to `/larper.game`
@@ -609,6 +614,11 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Engine info: desktop `engine` returns `threads 4 hash 512 cpus 4 nnue 1`
   under `-smp 4`, confirming the service sized the pool from the online CPUs
   and the table from free frames
+- Durable FAT: an AHCI write of `durable` to `/persist.txt` was read back
+  after a fresh boot, `fattest` passed with the new per-write flushes, and
+  `fsck.fat` was clean.  The same write over xHCI persisted; heavy `fattest`
+  still loses bulk-IN completions but now times out and recovers (including a
+  logged flush failure) instead of hanging, and finishes with a clean fsck.
 - AP reaping: the shell `apexit` command ran 70 spawn/exit cycles twice with
   `70/70 spawned, 0 live AP task(s)` each time, and three `uworker` processes
   exited and disappeared from `apsched`; no faults

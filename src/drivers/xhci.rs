@@ -856,6 +856,12 @@ impl Controller {
         self.bot_command(&cdb, blocks as usize * 512, false)
     }
 
+    fn scsi_flush(&mut self) -> Result<(), &'static str> {
+        let mut cdb = [0u8; 10];
+        cdb[0] = 0x35;
+        self.bot_command(&cdb, 0, false).map(|_| ())
+    }
+
     fn test_unit_ready(&mut self) -> Result<(), &'static str> {
         let cdb = [0u8; 10];
         self.bot_command(&cdb, 0, false).map(|_| ())
@@ -1457,6 +1463,34 @@ pub fn write_sectors(lba: u64, count: u16, source: &[u8]) -> bool {
         drop(guard);
         if attempt == 0 {
             xlog!("resetting USB storage after a failed write");
+        }
+    }
+    false
+}
+
+/// Flush the USB mass-storage write cache (SCSI SYNCHRONIZE CACHE(10)).
+pub fn flush() -> bool {
+    for attempt in 0..2 {
+        let mut guard = CONTROLLER.lock();
+        if guard.as_ref().is_none_or(|controller| controller.failed) {
+            *guard = probe_inner();
+        }
+        let Some(controller) = guard.as_mut() else {
+            return false;
+        };
+        if ensure_mmio(controller.mmio_phys).is_none() {
+            return false;
+        }
+        match controller.scsi_flush() {
+            Ok(()) => return true,
+            Err(error) => {
+                xlog!("flush failed: {}", error);
+                controller.failed = true;
+            }
+        }
+        drop(guard);
+        if attempt == 0 {
+            xlog!("resetting USB storage after a failed flush");
         }
     }
     false

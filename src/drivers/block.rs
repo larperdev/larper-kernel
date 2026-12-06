@@ -81,3 +81,12 @@ pub fn write_sectors(lba: u64, count: u16, source: &[u8]) -> bool {
         None => false,
     }
 }
+
+/// Flush the device write cache after a metadata commit.
+pub fn flush() -> bool {
+    match select() {
+        Some(Backend::Usb) => xhci::flush(),
+        Some(Backend::Ahci) => ahci::flush(),
+        None => false,
+    }
+}

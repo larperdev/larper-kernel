@@ -229,6 +229,10 @@ search budgets (50 ms up to 3 s, with a depth cap) when the engine service is
 available.  `Esc` closes the window.
 The pieces and board are original Larper assets.
 
+On a 64-vCPU, 3 GiB guest the desktop reports `threads 64 hash 64 cpus 64
+nnue 1`; `sfmove e2e4` plays the move and Stockfish replies `a7a6`
+([engine screenshot](docs/engine64.png)).
+
 When booted with the NNUE module (`boot/grub-nnue.cfg`, 132 MiB), the kernel
 starts a persistent Stockfish service in its own ring-3 process.  The chess
 window sends the current FEN over IPC and applies the returned best move, so
@@ -533,6 +537,11 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   registers the `engine` service, and answers probe searches; desktop `sfgo`
   returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
   produces a real Stockfish reply (`e7e5`) in the chess window
+- 64-vCPU USB session: a 64-vCPU, 3 GiB guest boots the desktop with the
+  emulated xHCI stick, `engine` reports `threads 64 hash 64 cpus 64 nnue 1`,
+  `level 3` writes `/larper.cfg`, and `sfmove e2e4` gets the Stockfish reply
+  `a7a6` and saves `rnbqkbnr/1ppppppp/p7/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq
+  - 0 2` to `/larper.game`; `fsck.fat` is clean
 - Large guests: a 6 GiB QEMU guest reports 6137 MiB usable with 5997 MiB free
   in frames and completes a multicore depth-12 probe
 - High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`

@@ -77,8 +77,9 @@ graphical environment.
   limits
 - Userland FAT32 persistence: `SYS_FAT_READ`/`SYS_FAT_WRITE` access the
   selected USB/AHCI volume; the desktop saves its chess level to
-  `/larper.cfg` and the current game FEN to `/larper.game`, both restored on
-  the next boot
+  `/larper.cfg` and the current game FEN to `/larper.game` immediately after
+  every move.  A black-to-move save resumes the Stockfish search after reboot
+  (falling back to the built-in engine if no service appears)
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -534,10 +535,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   errors.  `fattest` also round-trips `/Long Test File.txt`, verifies a plain
   file after LFN deletion, and creates/removes `/Long Directory Name/Inner
   File.txt`
-- Game persistence: `sfmove e2e4` plus the Stockfish reply saves
-  `rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2` to
-  `/larper.game`; after reboot the desktop logs `game: resumed saved position`
-  and the chess window shows the e2e4/e7e5 position with White to move
+- Game persistence: `sfmove e2e4` saves the black-to-move FEN immediately;
+  exiting while Stockfish thinks and rebooting resumes the search, writes
+  `... c5 0 2`, and the chess window shows the e2e4/c7c5 position with White
+  to move.  The saved FEN parser round-trips the fullmove counter correctly
 - The single-CPU self-test still passes after the address-space sharing and
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with

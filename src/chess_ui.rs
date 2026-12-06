@@ -927,7 +927,7 @@ impl ChessGame {
                 return false;
             }
         }
-        let mut fullmove = 1u16;
+        let mut fullmove = 0u16;
         if text.get(index) == Some(&b' ') {
             index += 1;
             let mut digits = false;
@@ -942,6 +942,9 @@ impl ChessGame {
         }
         if index != text.len() {
             return false;
+        }
+        if fullmove == 0 {
+            fullmove = 1;
         }
 
         let mut white_kings = 0;

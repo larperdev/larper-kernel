@@ -570,6 +570,8 @@ struct EngineLink {
     next_id: u32,
     last_lookup: u64,
     started: u64,
+    resume: bool,
+    resume_deadline: u64,
 }
 
 impl EngineLink {
@@ -583,6 +585,8 @@ impl EngineLink {
             next_id: 0,
             last_lookup: 0,
             started: 0,
+            resume: false,
+            resume_deadline: 0,
         }
     }
 }
@@ -1238,6 +1242,7 @@ impl Desktop {
             self.engine.thinking = false;
             self.engine.probe = false;
             self.engine.pending = 0;
+            self.engine.resume = false;
             self.save_game();
             self.redraw_chess();
             return;
@@ -1265,9 +1270,6 @@ impl Desktop {
     }
 
     fn save_game(&mut self) -> bool {
-        if !self.chess.game.is_over() && self.chess.game.side() != chess_ui::WHITE {
-            return false;
-        }
         let mut fen = [0u8; 96];
         let length = self.chess.game.fen(&mut fen);
         let result = unsafe {
@@ -1302,14 +1304,20 @@ impl Desktop {
             return;
         }
         let backup = self.chess.game;
-        if !self.chess.game.apply_fen(&buffer[..length as usize])
-            || (!self.chess.game.is_over() && self.chess.game.side() != chess_ui::WHITE)
-        {
+        if !self.chess.game.apply_fen(&buffer[..length as usize]) {
             self.chess.game = backup;
             self.log.push(b"game: ignored saved position");
             return;
         }
-        self.log.push(b"game: resumed saved position");
+        if !self.chess.game.is_over() && self.chess.game.side() == chess_ui::BLACK {
+            self.engine.resume = true;
+            self.engine.resume_deadline =
+                unsafe { syscall(SYS_TICKS, 0, 0, 0) }.saturating_add(1500);
+            self.chess.game.set_note(b"Resuming Stockfish...");
+            self.log.push(b"game: resume pending");
+        } else {
+            self.log.push(b"game: resumed saved position");
+        }
     }
 
     fn load_settings(&mut self) {
@@ -1489,10 +1497,15 @@ impl Desktop {
     }
 
     fn after_chess_move(&mut self) {
-        if self.chess.game.side() != chess_ui::BLACK || self.chess.game.is_over() {
+        if self.chess.game.is_over() || self.chess.game.side() != chess_ui::BLACK {
+            self.save_game();
             return;
         }
-        if self.request_engine_move() {
+        let requested = self.request_engine_move();
+        // Save immediately so an exit or power loss during the search keeps
+        // the player's move.  A black-to-move file resumes after reboot.
+        self.save_game();
+        if requested {
             return;
         }
         self.chess.game.clear_note();
@@ -1513,20 +1526,40 @@ impl Desktop {
     }
 
     fn poll_engine(&mut self, ticks: u64) {
-        if self.engine.channel < 0 {
-            if ticks.saturating_sub(self.engine.last_lookup) >= 100 {
-                self.engine.last_lookup = ticks;
-                if self.engine_lookup() {
-                    self.log.push(b"engine: Stockfish service connected");
-                    if !self.btop
-                        && !self.about.visible
-                        && !self.chess.visible
-                        && !self.menu.visible
-                    {
-                        self.redraw_terminal();
-                    }
+        if self.engine.channel < 0 && ticks.saturating_sub(self.engine.last_lookup) >= 100 {
+            self.engine.last_lookup = ticks;
+            if self.engine_lookup() {
+                self.log.push(b"engine: Stockfish service connected");
+                if !self.btop
+                    && !self.about.visible
+                    && !self.chess.visible
+                    && !self.menu.visible
+                {
+                    self.redraw_terminal();
                 }
             }
+        }
+
+        if self.engine.resume && !self.engine.thinking {
+            if self.engine.channel >= 0 {
+                if self.request_engine_move() {
+                    self.engine.resume = false;
+                }
+            } else if ticks >= self.engine.resume_deadline {
+                self.engine.resume = false;
+                self.chess.game.clear_note();
+                if self.chess.game.side() == chess_ui::BLACK && !self.chess.game.is_over() {
+                    self.chess.game.engine_play();
+                    self.save_game();
+                    self.log.push(b"game: resumed with built-in engine");
+                }
+                if self.chess.visible {
+                    self.redraw_chess();
+                }
+            }
+        }
+
+        if self.engine.channel < 0 {
             return;
         }
 
@@ -1628,6 +1661,7 @@ impl Desktop {
             }
             self.engine.pending = 0;
             self.engine.thinking = false;
+            self.engine.resume = false;
             self.chess.game.clear_note();
             let applied =
                 self.chess.game.side() == chess_ui::BLACK && self.chess.game.apply_uci(move_text);

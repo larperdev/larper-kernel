@@ -96,7 +96,10 @@ graphical environment.
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
-- PS/2 mouse on IRQ12 with a saved-background cursor
+- PS/2 auxiliary-port mouse: controller output is drained before init, the
+  device gets defaults/100 Hz/4 counts-per-mm/1:1 scaling and data reporting,
+  and `SYS_MOUSE` also polls the 8042 when firmware routes IRQ12 somewhere the
+  PIC never sees.  USB and I2C HID trackpads are not supported yet.
 - Direct framebuffer syscall mapping; the desktop writes at native GOP resolution
 - Preemptive round-robin scheduler for kernel threads and the ring-3 desktop,
   with per-task stacks, saved register state, FPU/FXSAVE state, and an idle task

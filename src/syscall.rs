@@ -463,6 +463,7 @@ fn sys_mouse(pointer: u64) -> u64 {
     {
         return u64::MAX;
     }
+    mouse::poll();
     let (dx, dy) = mouse::take_delta();
     let (press_dx, press_dy, pressed) = mouse::take_press();
     let info = UserMouseInfo {

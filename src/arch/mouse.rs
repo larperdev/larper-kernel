@@ -74,7 +74,31 @@ unsafe fn controller_command(command: u8, data: Option<u8>) -> bool {
     true
 }
 
+unsafe fn drain_output() {
+    for _ in 0..32 {
+        if inb(0x64) & 0x01 == 0 {
+            break;
+        }
+        let _ = inb(0x60);
+    }
+}
+
 unsafe fn mouse_write(value: u8) -> bool {
+    drain_output();
+    if !controller_command(0xD4, Some(value)) {
+        return false;
+    }
+    if !wait_output_full() {
+        return false;
+    }
+    inb(0x60) == 0xFA
+}
+
+unsafe fn mouse_write_arg(command: u8, value: u8) -> bool {
+    if !mouse_write(command) {
+        return false;
+    }
+    drain_output();
     if !controller_command(0xD4, Some(value)) {
         return false;
     }
@@ -86,10 +110,13 @@ unsafe fn mouse_write(value: u8) -> bool {
 
 pub fn init() -> bool {
     unsafe {
-        // Enable the auxiliary PS/2 port and its interrupt.
+        // Firmware often leaves keyboard/aux bytes in the output buffer; a
+        // stale byte would be mistaken for the configuration ACK.
+        drain_output();
         if !controller_command(0xA8, None) {
             return false;
         }
+        drain_output();
         if !controller_command(0x20, None) || !wait_output_full() {
             return false;
         }
@@ -100,7 +127,13 @@ pub fn init() -> bool {
             return false;
         }
 
-        if !mouse_write(0xF6) || !mouse_write(0xF4) {
+        // Defaults, 100 Hz, 4 counts/mm, 1:1 scaling, then data reporting.
+        if !mouse_write(0xF6)
+            || !mouse_write_arg(0xF3, 100)
+            || !mouse_write_arg(0xE8, 3)
+            || !mouse_write(0xE6)
+            || !mouse_write(0xF4)
+        {
             return false;
         }
         ENABLED.store(true, Ordering::Release);
@@ -118,6 +151,30 @@ pub fn on_interrupt() {
         return;
     }
     let byte = unsafe { inb(0x60) };
+    handle_byte(byte);
+}
+
+/// Poll the auxiliary port.  Some firmware routes IRQ12 somewhere the 8259
+/// never sees, but the controller still buffers packets; `SYS_MOUSE` calls
+/// this so movement survives a missing interrupt.
+pub fn poll() {
+    let enabled = crate::arch::interrupts::disable();
+    unsafe {
+        for _ in 0..16 {
+            let status = inb(0x64);
+            if status & 0x01 == 0 || status & 0x20 == 0 {
+                break;
+            }
+            let byte = inb(0x60);
+            handle_byte(byte);
+        }
+    }
+    if enabled {
+        crate::arch::interrupts::enable();
+    }
+}
+
+fn handle_byte(byte: u8) {
     let index = PACKET_INDEX.load(Ordering::Relaxed);
     if index == 0 && byte & 0x08 == 0 {
         return; // out of sync

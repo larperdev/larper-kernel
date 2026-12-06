@@ -558,6 +558,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   per-CPU scheduler changes
 - AHCI/FAT32: bare 64 MiB ESP and MBR 512 MiB image; `fattest` passes with
   512-byte and 4 KiB clusters; `fsck.fat` reports no errors
+- Plain image fallback: `make usb-image` (no net/module) boots without the
+  engine service; `engine` reports not running, the chess title stays
+  "larper chess", and `sfmove e2e4` gets a native reply
 - USB-ready image: `make usb-image-nnue` produces an MBR/FAT32 disk
   containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB and
   2 GiB images boot through emulated xHCI USB storage with the multicore

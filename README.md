@@ -165,20 +165,23 @@ make test-stockfish  # automated NNUE bench + multicore AP gate
 ### Write the USB stick
 
 The image is a complete MBR/FAT32 UEFI disk and **erases the target device**.
-Confirm the device name and size first; the tested stick is an 8 GB
-`PDU15_8G`:
+Confirm the device name and exact byte size first.  The tested stick is a
+`PDU15_8G` of 8,086,617,600 bytes (7.5 GiB), which is **smaller than 8 GiB**:
 
 ```sh
-IMAGE="$PWD/build/larper-usb-8g.img" IMAGE_SIZE_MB=8192 make usb-image-nnue
-lsblk -d -o NAME,SIZE,MODEL
-# Confirm the stick, for example /dev/sdX (8G, PDU15_8G), then:
-sudo dd if=build/larper-usb-8g.img of=/dev/sdX bs=4M conv=fsync status=progress
+lsblk -b -d -o NAME,SIZE,MODEL
+blockdev --getsize64 /dev/sdX
+# For the 8,086,617,600-byte PDU15_8G, build a 7,600 MiB image:
+IMAGE="$PWD/build/larper-usb-stick.img" IMAGE_SIZE_MB=7600 make usb-image-nnue
+# Confirm the image is not larger than the device, then:
+sudo dd if=build/larper-usb-stick.img of=/dev/sdX bs=4M conv=fsync status=progress
 sync
 ```
 
-The 8 GiB image (`IMAGE_SIZE_MB=8192`) is verified through emulated xHCI and
-`fsck.fat`; its FAT volume leaves the rest of the stick free for saves.  Never
-point `dd` at a mounted device or the host disk.
+The 7,600 MiB image was verified through emulated xHCI (15,564,800 sectors),
+wrote `/larper.cfg`, and is fsck-clean apart from one reclaimable 4 KiB
+cluster.  Never point `dd` at a mounted device, at a device smaller than the
+image, or at the host disk.
 
 Framebuffer boot under QEMU:
 
@@ -628,9 +631,11 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB,
   2 GiB, and 8 GiB images boot through emulated xHCI USB storage with the
   multicore engine, and the desktop level saved to `/larper.cfg` reloads
-  after reboot.  The 8 GiB image (matching the 8G stick) reports 16,777,216
-  sectors, writes `/larper.cfg` and `/larper.game`, and `fsck.fat` is clean
-  with 9 files and 38,997/2,092,800 clusters in use
+  after reboot.  The 8 GiB image reports 16,777,216 sectors, writes
+  `/larper.cfg` and `/larper.game`, and `fsck.fat` is clean with 9 files and
+  38,997/2,092,800 clusters in use.  The 7,600 MiB image sized for the
+  8,086,617,600-byte `PDU15_8G` reports 15,564,800 sectors and writes
+  `/larper.cfg` through xHCI
 - USB diagnostics: `blockread 2200 128` and 100 back-to-back 4 KiB reads
   succeed through xHCI, which isolated the file-backed NNUE stall to first
   metadata access rather than transfer size.  The bulk timeout is 15 s, but
@@ -647,5 +652,6 @@ The USB-ready image is an MBR/FAT32 UEFI disk; `IMAGE_SIZE_MB` defaults to
 the 132 MiB NNUE net; 512 MiB, 2 GiB, and 8 GiB images have been booted as
 emulated xHCI USB storage, the engine came up multicore, and `/larper.cfg` and
 `/larper.game` persisted on the boot volume across a reboot.  An 8 GiB image
-matching the 8G stick is built at `build/larper-usb-8g.img`; the physical stick
-has not been re-flashed in this session.
+matching an 8 GiB device is built at `build/larper-usb-8g.img`; the
+8,086,617,600-byte `PDU15_8G` needs the 7,600 MiB image at
+`build/larper-usb-stick.img`.

@@ -80,6 +80,72 @@ impl<T: fmt::Debug> fmt::Debug for SpinLock<T> {
     }
 }
 
+/// A spin lock that keeps local interrupts disabled while held.
+///
+/// The BSP scheduler preempts tasks from the timer interrupt, so a plain spin
+/// lock can be lost: a timer switch inside the critical section leaves the
+/// guard owned by a suspended task, and the next task spins forever with the
+/// syscall gate's interrupts disabled.  This variant closes that window and is
+/// required for data shared between BSP tasks and syscall paths.
+pub struct IrqSpinLock<T> {
+    locked: AtomicBool,
+    data: UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for IrqSpinLock<T> {}
+
+impl<T> IrqSpinLock<T> {
+    pub const fn new(data: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    pub fn lock(&self) -> IrqSpinLockGuard<'_, T> {
+        let restore = crate::arch::interrupts::disable();
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        IrqSpinLockGuard {
+            lock: self,
+            restore,
+        }
+    }
+}
+
+pub struct IrqSpinLockGuard<'a, T> {
+    lock: &'a IrqSpinLock<T>,
+    restore: bool,
+}
+
+impl<T> Deref for IrqSpinLockGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        unsafe { &*self.lock.data.get() }
+    }
+}
+
+impl<T> DerefMut for IrqSpinLockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.lock.data.get() }
+    }
+}
+
+impl<T> Drop for IrqSpinLockGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.restore {
+            crate::arch::interrupts::enable();
+        }
+    }
+}
+
 /// A `Sync` wrapper for static buffers that are only touched by one CPU.
 ///
 /// Safety: every user must guarantee exclusive access.  We use it for buffers

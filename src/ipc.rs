@@ -6,7 +6,7 @@
 //! scalable boundary between isolated processes: no shared address space and
 //! no direct function calls across CR3s.
 
-use crate::sync::SpinLock;
+use crate::sync::IrqSpinLock;
 
 pub const MESSAGE_SIZE: usize = 256;
 const MAX_CHANNELS: usize = 32;
@@ -107,7 +107,7 @@ impl Ipc {
     }
 }
 
-static IPC: SpinLock<Ipc> = SpinLock::new(Ipc::new());
+static IPC: IrqSpinLock<Ipc> = IrqSpinLock::new(Ipc::new());
 
 pub fn create(owner: u64) -> Option<u64> {
     let mut ipc = IPC.lock();

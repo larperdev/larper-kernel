@@ -10,7 +10,7 @@ cd "$ROOT"
 NNUE="$ROOT/build/nnue.nnue"
 QEMU_IMAGE="${QEMU_IMAGE:-lnt-qemu:latest}"
 # Enough vCPUs to prove the pool is no longer capped at 16 helpers.
-MULTICORE_SMP="${MULTICORE_SMP:-4}"
+MULTICORE_SMP="${MULTICORE_SMP:-20}"
 
 if [ ! -f "$NNUE" ]; then
     echo "error: $NNUE is missing; copy the Stockfish net there first" >&2

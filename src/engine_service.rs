@@ -127,7 +127,10 @@ pub fn multicore_self_test() -> bool {
         if threads_ok { "PASS" } else { "FAIL" }
     );
 
-    let Some(result) = service_search(channel, 12, 0, 12000) else {
+    // A depth-12 probe is fast on native hardware but can take minutes when
+    // many TCG vCPUs share a small build host, so scale the deadline.
+    let depth_timeout = 12000 + online as u64 * 1000;
+    let Some(result) = service_search(channel, 12, 0, depth_timeout) else {
         println!("engine: multicore FAIL (depth search)");
         return false;
     };

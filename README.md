@@ -478,11 +478,10 @@ against the Larper SDK, not run as unmodified Linux binaries.
 `make test` boots under GRUB + OVMF and requires `SELFTEST: PASS`.
 `make test-stockfish` builds two 256 MiB NNUE images: one runs the standard
 51-position depth-6 bench and requires exactly 59,450 nodes; the other starts
-the engine service, runs a depth-12 search plus a 500 ms time-only search,
-and requires the service to report every online thread with the AP workers
-having switched.  The gate uses 4 vCPUs by default; `MULTICORE_SMP=20`
-was verified manually (20 threads, 19 AP tasks, both probes passing) and
-`MULTICORE_SMP` can be raised on a less oversubscribed host.  The
+the engine service, runs a depth-12 search plus a 500 ms time-only search on
+20 vCPUs, and requires the service to report all 20 threads with the AP
+workers having switched.  The depth-search deadline scales with the online
+CPU count so slow emulated hosts do not fail a healthy search.  The
 userspace desktop has been verified under OVMF/VNC at 800x600 with:
 
 - Win9x-style desktop, taskbar, Start menu, and floating About window

@@ -540,9 +540,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   with every worker accumulating ~15.6 s of runtime.  `-smp 20` creates 19
   helpers and reports `threads 20 of 20 online`, and `-smp 32` creates 31
   helpers, reports `threads 32 of 32 online`, and completes the depth-12 and
-  time-only probes with 31 AP tasks.  `-smp 64` creates 63 helpers and
-  reports `threads 64 of 64 online`; the emulated 64-vCPU search is not run
-  in the automated gate because TCG oversubscribes the four-core build host.
+  time-only probes with 31 AP tasks.  `-smp 64 -m 3G` creates 63 helpers,
+  reports `threads 64 of 64 online`, and completes both probes (`e2e4` at
+  367,292 depth-12 nodes and 63 AP tasks).  The automated gate stays at 20
+  vCPUs because TCG oversubscribes the four-core build host.
 - SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
   on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
   34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks

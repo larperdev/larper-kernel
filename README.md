@@ -521,8 +521,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Large guests: a 6 GiB QEMU guest reports 6137 MiB usable with 5997 MiB free
   in frames and completes a multicore depth-12 probe
 - High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`
-  creates 15; the engine reports ready and parks every worker within the
-  16 AP task slots and 320 MiB heap
+  creates 15; a depth-12 search on 16 vCPUs reports `e2e4` at 58,044 nodes
+  with every worker accumulating ~15.6 s of runtime, all within the 16 AP
+  task slots and 320 MiB heap
 - SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
   on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
   34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks

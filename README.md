@@ -223,6 +223,10 @@ lower-right grip to resize it, and click its `X` to close it.
 
 ![larper btop](docs/btop.png)
 
+At 64 vCPUs the same dashboard reports `cores 64`, `AP tasks 63`, the engine
+parked with the desktop running, and 988 MiB of 3063 MiB in use
+([64-core btop](docs/btop64.png)).
+
 Run `btop` in the terminal or choose **Start > Btop**.  The dashboard updates
 twice a second and shows:
 

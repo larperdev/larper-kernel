@@ -561,6 +561,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Plain image fallback: `make usb-image` (no net/module) boots without the
   engine service; `engine` reports not running, the chess title stays
   "larper chess", and `sfmove e2e4` gets a native reply
+- Soak: `sfmove e2e4`, `g1f3`, and `f1c4` each produce a Stockfish reply,
+  save to `/larper.game`, and survive a reboot with the exact FEN
+  `... w KQkq - 2 4`; no kernel faults
 - USB-ready image: `make usb-image-nnue` produces an MBR/FAT32 disk
   containing GRUB, the kernel, and `/boot/nn-cffaa7088d7d.nnue`; 512 MiB and
   2 GiB images boot through emulated xHCI USB storage with the multicore

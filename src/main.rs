@@ -144,6 +144,11 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         println!("tsc: calibration failed; using PIT deadlines");
     }
     smp::init();
+    if arch::apic::start_periodic_timer() {
+        // Use the calibrated BSP LAPIC timer; laptop PCH firmware commonly
+        // routes the PIT through the IOAPIC, leaving PIC IRQ0 silent.
+        arch::pic::mask_irq(0);
+    }
     ui::refresh();
     println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);
     match acpi::info() {

@@ -96,6 +96,10 @@ graphical environment.
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
+- The BSP drives its scheduler tick from the calibrated LAPIC timer and masks
+  PIC IRQ0 once that timer starts.  Laptop PCH firmware commonly routes ISA
+  IRQs through the IOAPIC, which leaves the PIT/PIC path silent; the APs
+  already used their LAPIC timers.  Keyboard and mouse input are polled.
 - PS/2 auxiliary-port mouse: controller output is drained before init, the
   device gets defaults/100 Hz/4 counts-per-mm/1:1 scaling and data reporting,
   and `SYS_MOUSE` also polls the 8042 when firmware routes IRQ12 somewhere the
@@ -637,6 +641,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   logged flush failure) instead of hanging, and finishes with a clean fsck.
 - FAT timestamps: a file created from the shell showed the current RTC date
   and time (`2026-12-06 12:37` in the guest) instead of 1980-01-01
+- BSP LAPIC timer: desktop taskbar clock advanced to `00:15`, the cursor
+  moved under monitor input, and the 20-vCPU engine gate still passed after
+  masking PIT IRQ0
 - Address-space lifetime: two desktop exit/relaunch cycles left free frames
   at 301,597 then 301,594 (three frames difference), proving the old root,
   heap, ELF, and stacks were reaped; the 20-vCPU engine gate still passed

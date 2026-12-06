@@ -188,19 +188,20 @@ pub fn calibrate_timer() -> bool {
 }
 
 /// Start a 10 ms periodic LAPIC timer on the current CPU.
-pub fn start_periodic_timer() {
+pub fn start_periodic_timer() -> bool {
     let Some(base) = base() else {
-        return;
+        return false;
     };
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     if period == 0 {
-        return;
+        return false;
     }
     unsafe {
         write32(base + APIC_TIMER_DIVIDE, 0x3);
         write32(base + APIC_LVT_TIMER, TIMER_PERIODIC | TIMER_VECTOR);
         write32(base + APIC_TIMER_INITIAL, period);
     }
+    true
 }
 
 pub fn timer_vector() -> u8 {

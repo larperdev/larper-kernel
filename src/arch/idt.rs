@@ -317,7 +317,16 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         }
         64 => {
             crate::arch::apic::eoi();
-            crate::ap_sched::on_timer();
+            let cpu = crate::smp::current_index();
+            if cpu == 0 {
+                // The BSP uses its LAPIC timer rather than PIT IRQ0; the PIT
+                // line stays masked when firmware routes ISA IRQs via IOAPIC.
+                crate::arch::pit::on_interrupt();
+                let from_user = frame.cs & 3 == 3;
+                crate::sched::on_timer_tick(from_user);
+            } else {
+                crate::ap_sched::on_timer();
+            }
         }
         65 => {
             crate::arch::apic::eoi();

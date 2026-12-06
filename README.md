@@ -489,12 +489,14 @@ scripts/             build, USB image, run, test
   partitions, 512-byte sectors, LFN lookup, multi-cluster read/write,
   directory create/remove, FAT mirror updates, and FSInfo maintenance.
   Plain 8.3 names use a single short directory entry; long names get a unique
-  short alias plus checksummed LFN entries.  Timestamps (entries are stamped
-  1980-01-01), GPT, exFAT, and journaling are not implemented.
+  short alias plus checksummed LFN entries.  Creation and write timestamps
+  come from the CMOS RTC, with 1980-01-01 as the invalid-clock fallback; GPT,
+  exFAT, and journaling are not implemented.
 - Storage prefers a USB xHCI mass-storage device, then AHCI.  xHCI currently
   handles directly attached bulk-only devices; hubs, EHCI, UAS, hotplug, and
   interrupt-driven I/O are not implemented.  A failed USB transfer triggers
-  controller re-enumeration and one retry.
+  controller re-enumeration and one retry, with deadlines from the calibrated
+  TSC so a lost completion cannot hang a syscall with interrupts masked.
 - NVMe is not supported.  The target laptop's SATA controller is in RAID mode,
   so the USB stick is the only persistent device on that machine.
 - ramfs remains the volatile scratch filesystem used by the demos; the `fat*`

@@ -518,8 +518,7 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
   produces a real Stockfish reply (`e7e5`) in the chess window
 - Large guests: a 6 GiB QEMU guest reports 6137 MiB usable with 5997 MiB free
-  in frames, runs the 16 MiB single-thread bench, and completes a multicore
-  depth-12 probe
+  in frames and completes a multicore depth-12 probe
 - High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`
   creates 15; the engine reports ready and parks every worker within the
   16 AP task slots and 320 MiB heap

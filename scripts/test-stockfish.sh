@@ -90,6 +90,10 @@ if ! grep -q "engine: multicore PASS" "$MULTI_LOG"; then
     echo "FAIL: multicore self-test did not pass" >&2
     exit 1
 fi
+if ! grep -q "engine: time control PASS" "$MULTI_LOG"; then
+    echo "FAIL: time-limited search did not pass" >&2
+    exit 1
+fi
 if ! grep -q "engine: bestmove .* nodes " "$MULTI_LOG"; then
     echo "FAIL: multicore search returned no bestmove/nodes" >&2
     exit 1

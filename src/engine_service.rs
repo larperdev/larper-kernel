@@ -4,6 +4,8 @@
 //! the machine is up.  The embedded image and its frames are intentionally
 //! kept for the lifetime of the process; only one service is started.
 
+use alloc::string::String;
+
 use crate::println;
 use crate::process;
 use crate::sched;
@@ -38,8 +40,37 @@ pub fn start() -> bool {
     true
 }
 
-/// Boot-time multicore gate: start the service, run a depth-12 start-position
-/// search, and require the AP workers to have run.
+fn service_search(channel: u64, depth: u32, movetime: u32, timeout: u64) -> Option<String> {
+    let reply_channel = crate::ipc::create(sched::current_id())?;
+    let request = alloc::format!(
+        "search {} 9 {} {} rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        reply_channel,
+        depth,
+        movetime
+    );
+    if crate::ipc::send(channel, request.as_bytes()).is_err() {
+        crate::ipc::close(reply_channel, sched::current_id());
+        return None;
+    }
+    let mut reply = [0u8; 256];
+    let start = crate::arch::pit::ticks();
+    let result = loop {
+        if let Ok(length) = crate::ipc::receive(reply_channel, &mut reply) {
+            break Some(alloc::string::String::from(
+                core::str::from_utf8(&reply[..length]).unwrap_or("<binary>"),
+            ));
+        }
+        if crate::arch::pit::ticks().saturating_sub(start) >= timeout {
+            break None;
+        }
+        sched::sleep_ticks(1);
+    };
+    crate::ipc::close(reply_channel, sched::current_id());
+    result
+}
+
+/// Boot-time multicore gate: start the service, run a depth-12 search, then a
+/// 500 ms time-only search, and require the AP workers to have run.
 pub fn multicore_self_test() -> bool {
     if !running() {
         start();
@@ -57,36 +88,8 @@ pub fn multicore_self_test() -> bool {
         return false;
     };
 
-    let Some(reply_channel) = crate::ipc::create(sched::current_id()) else {
-        println!("engine: multicore FAIL (no reply channel)");
-        return false;
-    };
-    let request = alloc::format!(
-        "search {} 9 12 0 rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-        reply_channel
-    );
-    if crate::ipc::send(channel, request.as_bytes()).is_err() {
-        println!("engine: multicore FAIL (send)");
-        crate::ipc::close(reply_channel, sched::current_id());
-        return false;
-    }
-
-    let mut reply = [0u8; 256];
-    let start = crate::arch::pit::ticks();
-    let mut result = None;
-    while crate::arch::pit::ticks().saturating_sub(start) < 12000 {
-        if let Ok(length) = crate::ipc::receive(reply_channel, &mut reply) {
-            result = Some(alloc::string::String::from(
-                core::str::from_utf8(&reply[..length]).unwrap_or("<binary>"),
-            ));
-            break;
-        }
-        sched::sleep_ticks(1);
-    }
-    crate::ipc::close(reply_channel, sched::current_id());
-
-    let Some(result) = result else {
-        println!("engine: multicore FAIL (timeout)");
+    let Some(result) = service_search(channel, 12, 0, 12000) else {
+        println!("engine: multicore FAIL (depth search)");
         return false;
     };
     println!("engine: {}", result);
@@ -95,10 +98,24 @@ pub fn multicore_self_test() -> bool {
         "engine: AP tasks {} switches {} ticks {}",
         ap.tasks, ap.switches, ap.ticks
     );
-    let passed = result.starts_with("bestmove ")
+    let depth_ok = result.starts_with("bestmove ")
         && result.contains("nodes")
         && ap.tasks >= 1
         && ap.switches > 0;
-    println!("engine: multicore {}", if passed { "PASS" } else { "FAIL" });
-    passed
+
+    let Some(time_result) = service_search(channel, 0, 500, 6000) else {
+        println!("engine: time control FAIL (timeout)");
+        return false;
+    };
+    println!("engine: {}", time_result);
+    let time_ok = time_result.starts_with("bestmove ") && time_result.contains("nodes");
+    println!(
+        "engine: time control {}",
+        if time_ok { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "engine: multicore {}",
+        if depth_ok { "PASS" } else { "FAIL" }
+    );
+    depth_ok && time_ok
 }

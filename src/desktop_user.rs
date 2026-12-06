@@ -568,7 +568,6 @@ struct EngineLink {
     probe: bool,
     pending: u32,
     next_id: u32,
-    info: bool,
     last_lookup: u64,
     started: u64,
     resume: bool,
@@ -584,7 +583,6 @@ impl EngineLink {
             probe: false,
             pending: 0,
             next_id: 0,
-            info: false,
             last_lookup: 0,
             started: 0,
             resume: false,
@@ -1460,7 +1458,6 @@ impl Desktop {
         push_number(&mut message, &mut length, self.engine.reply as u64);
         push_bytes(&mut message, &mut length, b" 0");
         if self.engine_send(&message[..length]) {
-            self.engine.info = true;
             self.log.push(b"engine: querying info");
         } else {
             self.log.push(b"engine: service lost");
@@ -1645,7 +1642,6 @@ impl Desktop {
             push_bytes(&mut line, &mut length, b"engine: ");
             push_bytes(&mut line, &mut length, &reply[index..]);
             self.log.push(&line[..length]);
-            self.engine.info = false;
             if !self.btop
                 && !self.about.visible
                 && !self.chess.visible

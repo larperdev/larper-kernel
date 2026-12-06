@@ -541,7 +541,10 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   emulated xHCI stick, `engine` reports `threads 64 hash 64 cpus 64 nnue 1`,
   `level 3` writes `/larper.cfg`, and `sfmove e2e4` gets the Stockfish reply
   `a7a6` and saves `rnbqkbnr/1ppppppp/p7/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq
-  - 0 2` to `/larper.game`; `fsck.fat` is clean
+  - 0 2` to `/larper.game`; `fsck.fat` is clean.  A second boot of the same
+  image reports `settings: loaded` and `game: resumed saved position`, restores
+  Level 3, and shows the e4/a6 position
+  ([resume screenshot](docs/resume64.png))
 - Large guests: a 6 GiB QEMU guest reports 6137 MiB usable with 5997 MiB free
   in frames and completes a multicore depth-12 probe
 - High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`

@@ -40,6 +40,16 @@ pub fn start() -> bool {
     true
 }
 
+fn service_info(channel: u64) -> Option<String> {
+    let reply_channel = crate::ipc::create(sched::current_id())?;
+    let request = alloc::format!("info {} gate", reply_channel);
+    if crate::ipc::send(channel, request.as_bytes()).is_err() {
+        crate::ipc::close(reply_channel, sched::current_id());
+        return None;
+    }
+    wait_reply(reply_channel, 6000)
+}
+
 fn service_search(channel: u64, depth: u32, movetime: u32, timeout: u64) -> Option<String> {
     let reply_channel = crate::ipc::create(sched::current_id())?;
     let request = alloc::format!(
@@ -52,6 +62,10 @@ fn service_search(channel: u64, depth: u32, movetime: u32, timeout: u64) -> Opti
         crate::ipc::close(reply_channel, sched::current_id());
         return None;
     }
+    wait_reply(reply_channel, timeout)
+}
+
+fn wait_reply(reply_channel: u64, timeout: u64) -> Option<String> {
     let mut reply = [0u8; 256];
     let start = crate::arch::pit::ticks();
     let result = loop {
@@ -69,6 +83,16 @@ fn service_search(channel: u64, depth: u32, movetime: u32, timeout: u64) -> Opti
     result
 }
 
+fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut words = text.split(' ');
+    while let Some(word) = words.next() {
+        if word == key {
+            return words.next();
+        }
+    }
+    None
+}
+
 /// Boot-time multicore gate: start the service, run a depth-12 search, then a
 /// 500 ms time-only search, and require the AP workers to have run.
 pub fn multicore_self_test() -> bool {
@@ -76,7 +100,7 @@ pub fn multicore_self_test() -> bool {
         start();
     }
     let mut channel = None;
-    for _ in 0..3000 {
+    for _ in 0..9000 {
         if let Some(found) = crate::ipc::lookup(b"engine") {
             channel = Some(found);
             break;
@@ -87,6 +111,21 @@ pub fn multicore_self_test() -> bool {
         println!("engine: multicore FAIL (service did not register)");
         return false;
     };
+
+    let online = crate::smp::online_count();
+    let Some(info) = service_info(channel) else {
+        println!("engine: multicore FAIL (info timeout)");
+        return false;
+    };
+    println!("engine: {}", info);
+    let threads = field(&info, "threads").and_then(|value| value.parse::<usize>().ok());
+    let threads_ok = threads == Some(online);
+    println!(
+        "engine: threads {} of {} online {}",
+        threads.unwrap_or(0),
+        online,
+        if threads_ok { "PASS" } else { "FAIL" }
+    );
 
     let Some(result) = service_search(channel, 12, 0, 12000) else {
         println!("engine: multicore FAIL (depth search)");
@@ -100,7 +139,7 @@ pub fn multicore_self_test() -> bool {
     );
     let depth_ok = result.starts_with("bestmove ")
         && result.contains("nodes")
-        && ap.tasks >= 1
+        && ap.tasks >= online.saturating_sub(1)
         && ap.switches > 0;
 
     let Some(time_result) = service_search(channel, 0, 500, 6000) else {
@@ -117,5 +156,5 @@ pub fn multicore_self_test() -> bool {
         "engine: multicore {}",
         if depth_ok { "PASS" } else { "FAIL" }
     );
-    depth_ok && time_ok
+    depth_ok && time_ok && threads_ok
 }

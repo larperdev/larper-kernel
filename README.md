@@ -72,8 +72,10 @@ graphical environment.
 - Multicore search: helper workers share the engine address space and run in
   ring 3 on the application processors, with park/unpark scheduling, a
   reschedule IPI for immediate wake, and shared TT/history/network; the
-  service sizes itself from the online CPU count and uses a 128 MiB hash on
-  up to four CPUs (64 MiB above that) within a 320 MiB engine heap.  When
+  service sizes itself from the online CPU count (up to the kernel's 64-CPU
+  limit) and uses a 128 MiB hash on up to four CPUs (64 MiB above that).
+  The user heap grows in 128 MiB chunks, so a 64-thread pool's worker state
+  is mapped only as it is allocated.  When
   idle it sleeps between requests instead of busy-polling, so the BSP load
   drops to 0%
 - Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
@@ -336,8 +338,9 @@ scripts/             build, USB image, run, test
   main thread posts work.  Thread creation maps a per-thread stack into an
   existing process address space and pins the helper to an AP; the Stockfish
   service uses this for multicore search.  mmap and file descriptors remain
-  CPU-0-only, and AP task slots are not reaped yet (16 slots, so the engine
-  caps at 16 search threads).
+  CPU-0-only, and AP task slots are not reaped yet; there is one slot per
+  possible application processor (64), so the engine can size its pool from
+  every online core.
 - The syscall/scheduler ownership on CPU 0 is still the original single-CPU
   path.  A vector-65 reschedule IPI wakes parked AP workers; IOAPIC routing
   and unified cross-CPU process state are next.
@@ -476,7 +479,10 @@ against the Larper SDK, not run as unmodified Linux binaries.
 `make test-stockfish` builds two 256 MiB NNUE images: one runs the standard
 51-position depth-6 bench and requires exactly 59,450 nodes; the other starts
 the engine service, runs a depth-12 search plus a 500 ms time-only search,
-and requires the AP workers to have switched.  The
+and requires the service to report every online thread with the AP workers
+having switched.  The gate uses 4 vCPUs by default; `MULTICORE_SMP=20`
+was verified manually (20 threads, 19 AP tasks, both probes passing) and
+`MULTICORE_SMP` can be raised on a less oversubscribed host.  The
 userspace desktop has been verified under OVMF/VNC at 800x600 with:
 
 - Win9x-style desktop, taskbar, Start menu, and floating About window
@@ -532,8 +538,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   in frames and completes a multicore depth-12 probe
 - High CPU counts: `-smp 12` creates 11 `sfthread` workers and `-smp 16`
   creates 15; a depth-12 search on 16 vCPUs reports `e2e4` at 58,044 nodes
-  with every worker accumulating ~15.6 s of runtime, all within the 16 AP
-  task slots and 320 MiB heap
+  with every worker accumulating ~15.6 s of runtime.  `-smp 20` creates 19
+  helpers and reports `threads 20 of 20 online`, and `-smp 32` creates 31
+  helpers, reports `threads 32 of 32 online`, and completes the depth-12 and
+  time-only probes with 31 AP tasks.  `-smp 64` creates 63 helpers and
+  reports `threads 64 of 64 online`; the emulated 64-vCPU search is not run
+  in the automated gate because TCG oversubscribes the four-core build host.
 - SMP Stockfish: under QEMU `-smp 4`, three `sfthread` workers run in ring 3
   on APs 1-3.  A depth-12 start-position probe reports `e2e4` with about
   34k nodes and ~9 s of search time; each AP accumulates ~925 runtime ticks

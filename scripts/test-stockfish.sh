@@ -9,6 +9,8 @@ cd "$ROOT"
 
 NNUE="$ROOT/build/nnue.nnue"
 QEMU_IMAGE="${QEMU_IMAGE:-lnt-qemu:latest}"
+# Enough vCPUs to prove the pool is no longer capped at 16 helpers.
+MULTICORE_SMP="${MULTICORE_SMP:-4}"
 
 if [ ! -f "$NNUE" ]; then
     echo "error: $NNUE is missing; copy the Stockfish net there first" >&2
@@ -32,22 +34,23 @@ build_image() {
 run_qemu() {
     local image="$1"
     local log="$2"
+    local smp="$3"
     local status=0
     rm -f "$log"
     if command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -f /usr/share/OVMF/OVMF.fd ]; then
-        timeout 240s qemu-system-x86_64 \
-            -machine pc -smp 4 -m 2G -display none \
+        timeout 900s qemu-system-x86_64 \
+            -machine pc -smp "$smp" -m 2G -display none \
             -serial "file:$log" \
             -bios /usr/share/OVMF/OVMF.fd \
             -drive "format=raw,file=$image,if=virtio" \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
             -no-reboot || status=$?
     else
-        timeout 240s docker run --rm \
+        timeout 900s docker run --rm \
             -v "$ROOT:/work" -w /work --user "$(id -u):$(id -g)" \
             "$QEMU_IMAGE" \
             qemu-system-x86_64 \
-            -machine pc -smp 4 -m 2G -display none \
+            -machine pc -smp "$smp" -m 2G -display none \
             -serial "file:/work/${log#"$ROOT/"}" \
             -bios /usr/share/OVMF/OVMF.fd \
             -drive "format=raw,file=${image#"$ROOT/"},if=virtio" \
@@ -67,7 +70,7 @@ run_qemu() {
 BENCH_IMAGE="$ROOT/build/esp-sfbench.img"
 BENCH_LOG="$ROOT/build/serial-sfbench.log"
 build_image "$ROOT/boot/grub-sfbench.cfg" "$BENCH_IMAGE"
-run_qemu "$BENCH_IMAGE" "$BENCH_LOG"
+run_qemu "$BENCH_IMAGE" "$BENCH_LOG" 4
 cat "$BENCH_LOG"
 
 if ! grep -q "nnue loaded: 131 MiB" "$BENCH_LOG"; then
@@ -83,9 +86,13 @@ echo "PASS: Stockfish bench matched upstream (59450 nodes, 51 positions)"
 MULTI_IMAGE="$ROOT/build/esp-sfmulticore.img"
 MULTI_LOG="$ROOT/build/serial-sfmulticore.log"
 build_image "$ROOT/boot/grub-sfmulticore.cfg" "$MULTI_IMAGE"
-run_qemu "$MULTI_IMAGE" "$MULTI_LOG"
+run_qemu "$MULTI_IMAGE" "$MULTI_LOG" "$MULTICORE_SMP"
 cat "$MULTI_LOG"
 
+if ! grep -q "engine: threads $MULTICORE_SMP of $MULTICORE_SMP online PASS" "$MULTI_LOG"; then
+    echo "FAIL: engine did not use all $MULTICORE_SMP online CPUs" >&2
+    exit 1
+fi
 if ! grep -q "engine: multicore PASS" "$MULTI_LOG"; then
     echo "FAIL: multicore self-test did not pass" >&2
     exit 1

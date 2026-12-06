@@ -176,28 +176,50 @@ static size_t heap_used;
 static size_t heap_size;
 static volatile int heap_lock;
 
+// The user heap window in src/user.rs is 2 GiB.  Map it in chunks so a
+// 64-thread Stockfish pool can allocate ~17 MiB of worker state per thread
+// without reserving every frame at startup.
+#define HEAP_INITIAL (320UL * 1024 * 1024)
+#define HEAP_GROWTH (128UL * 1024 * 1024)
+#define HEAP_LIMIT (2048UL * 1024 * 1024)
+
+static int heap_map(size_t length) {
+    void *base = mmap(length);
+    if (!base)
+        return 0;
+    if (heap_base && (unsigned char *)base != heap_base + heap_size)
+        return 0;
+    if (!heap_base)
+        heap_base = base;
+    heap_size += length;
+    return 1;
+}
+
 void *malloc(size_t size) {
     while (__atomic_test_and_set(&heap_lock, __ATOMIC_ACQUIRE)) {
     }
     if (!heap_base) {
-        heap_size = 320 * 1024 * 1024;
-        heap_base = mmap(heap_size);
-        if (!heap_base) {
-            heap_size = 1024 * 1024;
-            heap_base = mmap(heap_size);
-        }
-        if (!heap_base) {
+        if (!heap_map(HEAP_INITIAL) && !heap_map(1024 * 1024)) {
             __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
             return 0;
         }
         heap_used = 0;
     }
     size = (size + 15) & ~(size_t)15;
-    void *result = 0;
-    if (size <= heap_size - heap_used) {
-        result = heap_base + heap_used;
-        heap_used += size;
+    while (size > heap_size - heap_used) {
+        size_t needed = size - (heap_size - heap_used);
+        size_t grow = (needed + HEAP_GROWTH - 1) & ~(HEAP_GROWTH - 1);
+        if (heap_size >= HEAP_LIMIT || grow > HEAP_LIMIT - heap_size) {
+            __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
+            return 0;
+        }
+        if (!heap_map(grow)) {
+            __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
+            return 0;
+        }
     }
+    void *result = heap_base + heap_used;
+    heap_used += size;
     __atomic_clear(&heap_lock, __ATOMIC_RELEASE);
     return result;
 }

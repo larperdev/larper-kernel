@@ -25,12 +25,14 @@ pub const USER_SIZE: u64 = 64 * 1024 * 1024;
 /// Anonymous per-process heap window (PML4 slot 320).  `SYS_MMAP` bumps a
 /// pointer through this range; code and stack stay in slot 256.
 pub const USER_HEAP: u64 = 0xFFFF_A000_0000_0000;
-pub const USER_HEAP_SIZE: u64 = 512 * 1024 * 1024;
+pub const USER_HEAP_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 /// Per-thread user stacks live in their own window so helper threads can run
 /// on APs with the process's CR3.
 pub const USER_THREAD_STACKS: u64 = 0xFFFF_B000_0000_0000;
 pub const USER_THREAD_STACK_SIZE: u64 = 4 * 1024 * 1024;
-pub const USER_THREAD_STACK_SLOTS: usize = 24;
+/// One slot per possible CPU: the Stockfish helper pool creates at most one
+/// helper per online AP.
+pub const USER_THREAD_STACK_SLOTS: usize = 64;
 
 /// Run the embedded init binary in ring 3.  Returns true when it exits through
 /// the syscall gate and control returns to the kernel shell.

@@ -179,9 +179,10 @@ int main() {
     long       threadCount  = detectedCpus;
     if (threadCount < 1)
         threadCount = 1;
-    if (threadCount > 16)
-        threadCount = 16;
+    if (threadCount > 64)
+        threadCount = 64;
     threads.set(NumaConfig{}, shared, updates, usize(threadCount));
+    log_line(("engine: pool " + std::to_string(threads.size()) + " workers\n").c_str());
     const int hashMb = threadCount <= 4 ? 128 : 64;
     tt.resize(hashMb, threads);
 

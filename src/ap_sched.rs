@@ -11,7 +11,9 @@ use crate::acpi::MAX_CPUS;
 use crate::arch::{apic, cpu, gdt, interrupts};
 use crate::sync::{SpinLock, SyncUnsafeCell};
 
-const MAX_AP_TASKS: usize = 16;
+/// One scheduler slot per possible application processor.  The engine may
+/// create one helper thread per online AP.
+const MAX_AP_TASKS: usize = crate::acpi::MAX_CPUS;
 const STACK_SIZE: usize = 16 * 1024;
 const NAME_SIZE: usize = 16;
 

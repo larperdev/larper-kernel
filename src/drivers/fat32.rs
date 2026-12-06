@@ -6,6 +6,7 @@
 //! Reading, long/short file and directory creation, deletion, and mapping a
 //! file into a user address space are supported.
 
+use crate::arch::rtc;
 use crate::drivers::block;
 use crate::sync::SpinLock;
 use crate::{console, println};
@@ -791,16 +792,38 @@ fn short_name_field(name: &str) -> Result<([u8; 11], u8), Error> {
     Ok((field, flags))
 }
 
+/// FAT date/time pair.  Falls back to 1980-01-01 when the RTC is missing or
+/// outside the representable range.
+fn fat_stamp() -> (u16, u16) {
+    let Some(time) = rtc::read() else {
+        return (0x0021, 0);
+    };
+    if !(1980..=2107).contains(&time.year)
+        || !(1..=12).contains(&time.month)
+        || !(1..=31).contains(&time.day)
+        || time.hour > 23
+        || time.minute > 59
+        || time.second > 59
+    {
+        return (0x0021, 0);
+    }
+    let date = ((time.year - 1980) << 9) | ((time.month as u16) << 5) | time.day as u16;
+    let clock = ((time.hour as u16) << 11) | ((time.minute as u16) << 5) | (time.second as u16 / 2);
+    (date, clock)
+}
+
 fn make_entry(name: [u8; 11], nt_flags: u8, attr: u8, cluster: u32, size: u32) -> [u8; 32] {
     let mut entry = [0u8; 32];
+    let (date, clock) = fat_stamp();
     entry[..11].copy_from_slice(&name);
     entry[11] = attr;
     entry[12] = nt_flags;
-    // 1980-01-01, the earliest date FAT can represent.
-    entry[16..18].copy_from_slice(&0x0021u16.to_le_bytes());
-    entry[18..20].copy_from_slice(&0x0021u16.to_le_bytes());
+    entry[14..16].copy_from_slice(&clock.to_le_bytes());
+    entry[16..18].copy_from_slice(&date.to_le_bytes());
+    entry[18..20].copy_from_slice(&date.to_le_bytes());
     entry[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
-    entry[24..26].copy_from_slice(&0x0021u16.to_le_bytes());
+    entry[22..24].copy_from_slice(&clock.to_le_bytes());
+    entry[24..26].copy_from_slice(&date.to_le_bytes());
     entry[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
     entry[28..32].copy_from_slice(&size.to_le_bytes());
     entry
@@ -824,7 +847,11 @@ fn update_entry(location: Location, cluster: u32, size: u32) -> Result<(), Error
     let mut sector = [0u8; SECTOR_SIZE];
     read_lba(location.lba, &mut sector)?;
     let entry = &mut sector[location.offset..location.offset + 32];
+    let (date, clock) = fat_stamp();
+    entry[18..20].copy_from_slice(&date.to_le_bytes());
     entry[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+    entry[22..24].copy_from_slice(&clock.to_le_bytes());
+    entry[24..26].copy_from_slice(&date.to_le_bytes());
     entry[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
     entry[28..32].copy_from_slice(&size.to_le_bytes());
     write_lba(location.lba, &sector)

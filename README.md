@@ -626,6 +626,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `fsck.fat` was clean.  The same write over xHCI persisted; heavy `fattest`
   still loses bulk-IN completions but now times out and recovers (including a
   logged flush failure) instead of hanging, and finishes with a clean fsck.
+- FAT timestamps: a file created from the shell showed the current RTC date
+  and time (`2026-12-06 12:37` in the guest) instead of 1980-01-01
 - GUI isolation: with xHCI timeouts occurring during a desktop session, the
   framebuffer stayed clean and the terminal prompt remained usable; kernel
   logs appeared only in the serial log

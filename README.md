@@ -78,10 +78,11 @@ graphical environment.
   search budgets, and the service accepts depth-only, time-only, or combined
   limits
 - Userland FAT32 persistence: `SYS_FAT_READ`/`SYS_FAT_WRITE` access the
-  selected USB/AHCI volume; the desktop saves its chess level to
-  `/larper.cfg` and the current game FEN to `/larper.game` immediately after
-  every move.  A black-to-move save resumes the Stockfish search after reboot
-  (falling back to the built-in engine if no service appears)
+  selected USB/AHCI volume; the desktop saves its chess level and window
+  position to `/larper.cfg`, and the current game FEN to `/larper.game`
+  immediately after every move.  A black-to-move save resumes the Stockfish
+  search after reboot (falling back to the built-in engine if no service
+  appears)
 - Blinking text cursor in both the userspace terminal and kernel shell
 - Incremental terminal typing: keypresses repaint only the input row, and
   full-screen clears use a fast zero-fill path
@@ -536,11 +537,11 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Engine info: desktop `engine` returns `threads 4 hash 128 cpus 4 nnue 1`
   under `-smp 4`, confirming the service sized itself from the online CPUs
 - Persistence: with an emulated USB FAT32 volume, desktop `level 6` writes
-  `/larper.cfg`; kernel-shell `fatcat /larper.cfg` reads `level=6` and
-  `storage` reports the 64 MiB USB backend.  After a reboot the desktop logs
-  `settings: loaded`, `level` reports 6, and the chess window opens at
-  Level 6.  The xHCI MMIO remap fix keeps subsequent kernel USB access
-  fault-free
+  `/larper.cfg` together with `chess_x`/`chess_y`; kernel-shell
+  `fatcat /larper.cfg` reads the values and `storage` reports the USB backend.
+  After a reboot the desktop logs `settings: loaded`, `level` reports 6, and
+  the chess window opens at the saved position and Level 6.  The xHCI MMIO
+  remap fix keeps subsequent kernel USB access fault-free
 - FAT long names: desktop `save` creates `/larper.game` with a
   `LARPER~1.GAM` short alias and LFN entry; host `mdir` shows the long name,
   kernel `fatcat /larper.game` reads the FEN, and `fsck.fat -n` reports no

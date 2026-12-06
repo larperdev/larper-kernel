@@ -829,6 +829,7 @@ impl Desktop {
         } else if line == b"clear" {
             self.log.clear();
         } else if line == b"exit" {
+            self.save_settings();
             self.save_game();
             unsafe { syscall(SYS_EXIT, 0, 0, 0) };
         } else if line == b"about" {
@@ -921,11 +922,15 @@ impl Desktop {
         }
 
         if !left {
+            let chess_moved = self.chess.dragging;
             self.about.dragging = false;
             self.about.resizing = false;
             self.chess.dragging = false;
             self.terminal.dragging = false;
             self.terminal.resizing = false;
+            if chess_moved {
+                self.save_settings();
+            }
         }
 
         if self.terminal.dragging && left {
@@ -1341,22 +1346,39 @@ impl Desktop {
             return;
         }
         let text = &buffer[..length as usize];
-        if let Some(value) = text
-            .strip_prefix(b"level=")
-            .and_then(|value| core::str::from_utf8(value).ok())
-        {
-            if let Ok(level) = value.trim().parse::<u8>() {
-                self.chess.game.set_level(level);
-                self.log.push(b"settings: loaded chess level");
+        let mut level = None;
+        let mut chess_x = None;
+        let mut chess_y = None;
+        for line in text.split(|byte| *byte == b'\n') {
+            if let Some(value) = line.strip_prefix(b"level=") {
+                level = parse_u64(value).map(|value| value as u8);
+            } else if let Some(value) = line.strip_prefix(b"chess_x=") {
+                chess_x = parse_u64(value).map(|value| value as usize);
+            } else if let Some(value) = line.strip_prefix(b"chess_y=") {
+                chess_y = parse_u64(value).map(|value| value as usize);
             }
         }
+        if let Some(level) = level {
+            self.chess.game.set_level(level);
+        }
+        if let (Some(x), Some(y)) = (chess_x, chess_y) {
+            let max_x = self.screen.width.saturating_sub(CHESS_WIDTH + 8);
+            let max_y = self.screen.height.saturating_sub(32 + CHESS_HEIGHT + 8);
+            self.chess.x = x.min(max_x).max(8);
+            self.chess.y = y.min(max_y).max(8);
+        }
+        self.log.push(b"settings: loaded");
     }
 
     fn save_settings(&mut self) {
-        let mut buffer = [0u8; 16];
+        let mut buffer = [0u8; 64];
         let mut length = 0;
         push_bytes(&mut buffer, &mut length, b"level=");
         push_number(&mut buffer, &mut length, self.chess.game.level() as u64);
+        push_bytes(&mut buffer, &mut length, b"\nchess_x=");
+        push_number(&mut buffer, &mut length, self.chess.x as u64);
+        push_bytes(&mut buffer, &mut length, b"\nchess_y=");
+        push_number(&mut buffer, &mut length, self.chess.y as u64);
         push_bytes(&mut buffer, &mut length, b"\n");
         let result = unsafe {
             syscall4(
@@ -1370,7 +1392,7 @@ impl Desktop {
         if result == u64::MAX {
             self.log.push(b"settings: save failed");
         } else {
-            self.log.push(b"settings: saved chess level");
+            self.log.push(b"settings: saved");
         }
     }
 
@@ -2441,6 +2463,12 @@ fn next_token<'a>(text: &'a [u8], index: &mut usize) -> Option<&'a [u8]> {
         *index += 1;
     }
     Some(&text[start..*index])
+}
+
+fn parse_u64(text: &[u8]) -> Option<u64> {
+    core::str::from_utf8(text)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
 }
 
 fn parse_decimal(text: &[u8]) -> u32 {

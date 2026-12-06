@@ -155,8 +155,9 @@ make build           # kernel, userspace desktop, and build/esp.img
 make usb-image       # 512 MiB MBR/FAT32 image: build/larper-usb.img
 make usb-image-nnue  # same, with boot/grub-nnue.cfg and the NNUE net
 IMAGE_SIZE_MB=8192 make usb-image-nnue  # size the FAT32 volume to the stick
-make run        # interactive QEMU serial console
-make test       # automated GRUB/OVMF self-test
+make run             # interactive QEMU serial console
+make test            # automated GRUB/OVMF self-test
+make test-stockfish  # automated 51-position NNUE bench gate
 ```
 
 Framebuffer boot under QEMU:

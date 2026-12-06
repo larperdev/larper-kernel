@@ -144,6 +144,7 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
         println!("tsc: calibration failed; using PIT deadlines");
     }
     smp::init();
+    arch::ioapic::init();
     ui::refresh();
     println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);
     match acpi::info() {

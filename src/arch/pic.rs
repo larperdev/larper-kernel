@@ -50,6 +50,13 @@ pub fn init() {
     }
 }
 
+pub fn mask_all() {
+    unsafe {
+        outb(PIC1_DATA, 0xFF);
+        outb(PIC2_DATA, 0xFF);
+    }
+}
+
 pub fn eoi(irq: u8) {
     unsafe {
         if irq >= 8 {

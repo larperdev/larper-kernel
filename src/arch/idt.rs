@@ -294,7 +294,11 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
     match vector {
         32 => {
             pit::on_interrupt();
-            pic::eoi(0);
+            if crate::arch::ioapic::active() {
+                crate::arch::apic::eoi();
+            } else {
+                pic::eoi(0);
+            }
             let from_user = frame.cs & 3 == 3;
             if !from_user || crate::sched::current_is_user() {
                 crate::sched::on_timer_tick(from_user);
@@ -302,11 +306,19 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         }
         33 => {
             keyboard::on_interrupt();
-            pic::eoi(1);
+            if crate::arch::ioapic::active() {
+                crate::arch::apic::eoi();
+            } else {
+                pic::eoi(1);
+            }
         }
         44 => {
             crate::arch::mouse::on_interrupt();
-            pic::eoi(12);
+            if crate::arch::ioapic::active() {
+                crate::arch::apic::eoi();
+            } else {
+                pic::eoi(12);
+            }
         }
         39 => {
             // Spurious IRQ7: do not send an EOI.

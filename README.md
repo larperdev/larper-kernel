@@ -508,6 +508,8 @@ scripts/             build, USB image, run, test
   interrupt-driven I/O are not implemented.  A failed USB transfer triggers
   controller re-enumeration and one retry, with deadlines from the calibrated
   TSC so a lost completion cannot hang a syscall with interrupts masked.
+  Bulk transfers time out in 3 s and control/command transfers in 1.5 s, so a
+  failing boot-device read cannot hold the desktop for tens of seconds.
 - NVMe is not supported.  The target laptop's SATA controller is in RAID mode,
   so the USB stick is the only persistent device on that machine.
 - ramfs remains the volatile scratch filesystem used by the demos; the `fat*`

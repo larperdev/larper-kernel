@@ -847,10 +847,17 @@ fn alias_field(name: &str, number: u32) -> Result<([u8; 11], u8), Error> {
         Some(index) => (&name[..index], &name[index + 1..]),
         None => (name, ""),
     };
+    let mut digits = 1usize;
+    let mut value = number.max(1);
+    while value >= 10 {
+        digits += 1;
+        value /= 10;
+    }
+    let max_base = 6usize.saturating_sub(digits.saturating_sub(1));
     let mut field = [b' '; 11];
     let mut length = 0usize;
     for byte in base.bytes() {
-        if length >= 6 {
+        if length >= max_base {
             break;
         }
         let upper = byte.to_ascii_uppercase();
@@ -947,7 +954,12 @@ fn lfn_entries(name: &str, field: &[u8; 11], entries: &mut [[u8; 32]; 20]) -> Re
     Ok(count)
 }
 
-fn find_free_run(volume: &Volume, directory: u32, count: usize) -> Result<Location, Error> {
+fn find_free_run(
+    volume: &Volume,
+    directory: u32,
+    count: usize,
+    directory_clusters: &mut u32,
+) -> Result<Location, Error> {
     let slots = volume.sectors_per_cluster as usize * SECTOR_SIZE / 32;
     if count == 0 || count > slots {
         return Err(Error::Unsupported);
@@ -989,7 +1001,27 @@ fn find_free_run(volume: &Volume, directory: u32, count: usize) -> Result<Locati
                 if count > slots {
                     return Err(Error::Unsupported);
                 }
+                // A reader stops at the first 0x00 entry.  The current
+                // cluster may still have unused slots but no contiguous run
+                // large enough; mark those slots deleted so readers continue
+                // into the appended cluster.
+                let lba = cluster_lba(volume, cluster)?;
+                for sector_index in 0..volume.sectors_per_cluster as u64 {
+                    let mut sector = [0u8; SECTOR_SIZE];
+                    read_lba(lba + sector_index, &mut sector)?;
+                    let mut changed = false;
+                    for index in 0..SECTOR_SIZE / 32 {
+                        if sector[index * 32] == 0 {
+                            sector[index * 32] = 0xE5;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        write_lba(lba + sector_index, &sector)?;
+                    }
+                }
                 let new = allocate_cluster(volume)?;
+                *directory_clusters += 1;
                 zero_cluster(volume, new)?;
                 set_fat_entry(volume, cluster, new)?;
                 return Ok(Location {
@@ -1007,10 +1039,11 @@ fn write_named_entry(
     name: &str,
     field: &[u8; 11],
     entry: &[u8; 32],
+    directory_clusters: &mut u32,
 ) -> Result<(), Error> {
     let mut long_entries = [[0u8; 32]; 20];
     let count = lfn_entries(name, field, &mut long_entries)?;
-    let mut location = find_free_run(volume, directory, count + 1)?;
+    let mut location = find_free_run(volume, directory, count + 1, directory_clusters)?;
     for long_entry in long_entries.iter().take(count) {
         write_entry(location, long_entry)?;
         location = next_location(location);
@@ -1046,6 +1079,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
 
     let mut first_cluster = 0u32;
     let mut allocated = 0u32;
+    let mut directory_clusters = 0u32;
     if !data.is_empty() {
         let cluster_bytes = volume.sectors_per_cluster as usize * SECTOR_SIZE;
         let mut offset = 0usize;
@@ -1089,7 +1123,14 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
     } else {
         let (field, flags, _) = new_name.ok_or(Error::Unsupported)?;
         let entry = make_entry(field, flags, ATTR_ARCHIVE, first_cluster, data.len() as u32);
-        if let Err(error) = write_named_entry(&volume, parent.cluster, name, &field, &entry) {
+        if let Err(error) = write_named_entry(
+            &volume,
+            parent.cluster,
+            name,
+            &field,
+            &entry,
+            &mut directory_clusters,
+        ) {
             if first_cluster >= 2 {
                 let _ = free_chain(&volume, first_cluster);
             }
@@ -1104,7 +1145,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<Entry, Error> {
 
     let free = volume
         .free_clusters
-        .saturating_sub(allocated)
+        .saturating_sub(allocated.saturating_add(directory_clusters))
         .saturating_add(freed);
     update_fsinfo(&volume, free)?;
     Ok(entry)
@@ -1125,6 +1166,7 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
     }
     let (field, flags, _) = short_alias(&volume, parent.cluster, name)?;
     let cluster = allocate_cluster(&volume)?;
+    let mut directory_clusters = 0u32;
     if let Err(error) = zero_cluster(&volume, cluster) {
         let _ = free_chain(&volume, cluster);
         return Err(error);
@@ -1145,11 +1187,20 @@ pub fn create_dir(path: &str) -> Result<Entry, Error> {
         return Err(error);
     }
     let entry = make_entry(field, flags, ATTR_DIRECTORY, cluster, 0);
-    if let Err(error) = write_named_entry(&volume, parent.cluster, name, &field, &entry) {
+    if let Err(error) = write_named_entry(
+        &volume,
+        parent.cluster,
+        name,
+        &field,
+        &entry,
+        &mut directory_clusters,
+    ) {
         let _ = free_chain(&volume, cluster);
         return Err(error);
     }
-    let free = volume.free_clusters.saturating_sub(1);
+    let free = volume
+        .free_clusters
+        .saturating_sub(1u32.saturating_add(directory_clusters));
     update_fsinfo(&volume, free)?;
     Ok(Entry {
         cluster,
@@ -1316,6 +1367,28 @@ pub fn self_test() -> Result<(), Error> {
     }
     remove(inner)?;
     remove(long_directory)?;
+
+    for index in 0..12 {
+        let name = alloc::format!("/LongName{index:02}.txt");
+        if let Err(error) = write_file(&name, b"x") {
+            println!("fattest: alias write {} failed: {}", index, error.message());
+            for cleanup in 0..12 {
+                let _ = remove(&alloc::format!("/LongName{cleanup:02}.txt"));
+            }
+            return Err(error);
+        }
+    }
+    for index in 0..12 {
+        let name = alloc::format!("/LongName{index:02}.txt");
+        if let Err(error) = remove(&name) {
+            println!(
+                "fattest: alias remove {} failed: {}",
+                index,
+                error.message()
+            );
+            return Err(error);
+        }
+    }
 
     Ok(())
 }

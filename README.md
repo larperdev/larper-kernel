@@ -548,8 +548,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `LARPER~1.GAM` short alias and LFN entry; host `mdir` shows the long name,
   kernel `fatcat /larper.game` reads the FEN, and `fsck.fat -n` reports no
   errors.  `fattest` also round-trips `/Long Test File.txt`, verifies a plain
-  file after LFN deletion, and creates/removes `/Long Directory Name/Inner
-  File.txt`
+  file after LFN deletion, creates/removes `/Long Directory Name/Inner
+  File.txt`, and creates/removes twelve similar long names that force
+  directory-cluster extension; FSInfo stays accurate
 - Game persistence: `sfmove e2e4` saves the black-to-move FEN immediately;
   exiting while Stockfish thinks and rebooting resumes the search, writes
   `... c5 0 2`, and the chess window shows the e2e4/c7c5 position with White

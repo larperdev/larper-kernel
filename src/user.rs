@@ -2,6 +2,7 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::gdt;
 use crate::memory::{frames, paging};
@@ -33,6 +34,31 @@ pub const USER_THREAD_STACK_SIZE: u64 = 4 * 1024 * 1024;
 /// One slot per possible CPU: the Stockfish helper pool creates at most one
 /// helper per online AP.
 pub const USER_THREAD_STACK_SLOTS: usize = 64;
+
+static THREAD_STACK_SLOTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn alloc_thread_stack_slot() -> Option<usize> {
+    loop {
+        let used = THREAD_STACK_SLOTS.load(Ordering::Acquire);
+        let free = (!used).trailing_zeros() as usize;
+        if free >= USER_THREAD_STACK_SLOTS {
+            return None;
+        }
+        let bit = 1u64 << free;
+        if THREAD_STACK_SLOTS
+            .compare_exchange_weak(used, used | bit, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return Some(free);
+        }
+    }
+}
+
+pub fn free_thread_stack_slot(slot: usize) {
+    if slot < USER_THREAD_STACK_SLOTS {
+        THREAD_STACK_SLOTS.fetch_and(!(1u64 << slot), Ordering::AcqRel);
+    }
+}
 
 /// Run the embedded init binary in ring 3.  Returns true when it exits through
 /// the syscall gate and control returns to the kernel shell.

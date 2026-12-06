@@ -68,6 +68,10 @@ struct ApTask {
     user_entry: u64,
     user_stack: u64,
     user_arg: u64,
+    stack_base: u64,
+    stack_pages: u64,
+    stack_slot: u8,
+    owns_stack: bool,
     runtime_ticks: u64,
     exit_status: u64,
     wake_pending: bool,
@@ -91,6 +95,10 @@ impl ApTask {
             user_entry: 0,
             user_stack: 0,
             user_arg: 0,
+            stack_base: 0,
+            stack_pages: 0,
+            stack_slot: 0xFF,
+            owns_stack: false,
             runtime_ticks: 0,
             exit_status: 0,
             wake_pending: false,
@@ -121,6 +129,7 @@ static IDLE_RSP: SyncUnsafeCell<[u64; MAX_CPUS]> = SyncUnsafeCell::new([0; MAX_C
 static IDLE_FX: SyncUnsafeCell<[FxArea; MAX_CPUS]> = SyncUnsafeCell::new([FxArea::new(); MAX_CPUS]);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0x1000);
+static EXIT_PENDING: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(usize::MAX) }; MAX_CPUS];
 static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
@@ -169,6 +178,10 @@ pub fn spawn_on(cpu: usize, name: &[u8], entry: fn()) -> Option<u64> {
     task.user_entry = 0;
     task.user_stack = 0;
     task.user_arg = 0;
+    task.stack_base = 0;
+    task.stack_pages = 0;
+    task.stack_slot = 0xFF;
+    task.owns_stack = false;
     task.runtime_ticks = 0;
     task.exit_status = 0;
     task.wake_pending = false;
@@ -197,6 +210,39 @@ pub fn spawn_user_thread_on(
     cr3: u64,
     argument: u64,
 ) -> Option<u64> {
+    spawn_user_thread_inner(cpu, name, entry, stack, cr3, argument, 0, 0, 0xFF, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_user_thread_stack_on(
+    cpu: usize,
+    name: &[u8],
+    entry: u64,
+    stack: u64,
+    cr3: u64,
+    argument: u64,
+    base: u64,
+    pages: u64,
+    slot: u8,
+) -> Option<u64> {
+    spawn_user_thread_inner(
+        cpu, name, entry, stack, cr3, argument, base, pages, slot, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_user_thread_inner(
+    cpu: usize,
+    name: &[u8],
+    entry: u64,
+    stack: u64,
+    cr3: u64,
+    argument: u64,
+    stack_base: u64,
+    stack_pages: u64,
+    stack_slot: u8,
+    owns_stack: bool,
+) -> Option<u64> {
     if cpu == 0 || cpu >= MAX_CPUS || !crate::smp::is_online(cpu) {
         return None;
     }
@@ -214,6 +260,10 @@ pub fn spawn_user_thread_on(
     task.user_entry = entry;
     task.user_stack = stack;
     task.user_arg = argument;
+    task.stack_base = stack_base;
+    task.stack_pages = stack_pages;
+    task.stack_slot = stack_slot;
+    task.owns_stack = owns_stack;
     task.runtime_ticks = 0;
     task.exit_status = 0;
     task.wake_pending = false;
@@ -361,6 +411,7 @@ fn exit_current(cpu: usize, index: usize) -> ! {
         let mut tasks = TASKS.lock();
         if let Some(task) = tasks.get_mut(index) {
             task.state = State::Dead;
+            EXIT_PENDING[cpu].store(index, Ordering::Release);
             (
                 ptr::addr_of_mut!(task.saved_rsp),
                 ptr::addr_of_mut!(task.fx.bytes) as *mut u8,
@@ -382,6 +433,67 @@ fn exit_current(cpu: usize, index: usize) -> ! {
     }
 }
 
+fn reap_pending(cpu: usize) {
+    let index = EXIT_PENDING[cpu].swap(usize::MAX, Ordering::AcqRel);
+    if index >= MAX_AP_TASKS {
+        return;
+    }
+    let (cr3, base, pages, stack_slot, owns_stack) = {
+        let tasks = TASKS.lock();
+        let Some(task) = tasks.get(index) else {
+            return;
+        };
+        if task.state != State::Dead {
+            return;
+        }
+        (
+            task.cr3,
+            task.stack_base,
+            task.stack_pages,
+            task.stack_slot,
+            task.owns_stack,
+        )
+    };
+    if owns_stack {
+        let mut page = 0u64;
+        while page < pages {
+            let address = base + page * crate::memory::paging::PAGE_SIZE;
+            if let Some(frame) = crate::memory::paging::unmap_page_in(cr3, address) {
+                crate::memory::frames::free_frame(frame);
+            }
+            page += 1;
+        }
+        crate::user::free_thread_stack_slot(stack_slot as usize);
+    }
+    let mut tasks = TASKS.lock();
+    if let Some(task) = tasks.get_mut(index) {
+        if task.state == State::Dead {
+            task.id = 0;
+            task.saved_rsp = 0;
+            task.cr3 = 0;
+            task.cpu = 0;
+            task.entry = None;
+            task.user = false;
+            task.user_entry = 0;
+            task.user_stack = 0;
+            task.user_arg = 0;
+            task.stack_base = 0;
+            task.stack_pages = 0;
+            task.stack_slot = 0xFF;
+            task.owns_stack = false;
+            task.exit_status = 0;
+            task.wake_pending = false;
+            task.switches = 0;
+            task.work = 0;
+            task.name = [0; NAME_SIZE];
+            task.name_len = 0;
+            task.state = State::Unused;
+        }
+    }
+}
+
+pub fn exit_test_main() {}
+
 pub fn on_timer() {
     let cpu = crate::smp::current_index();
     if cpu == 0 || cpu >= MAX_CPUS {
@@ -401,6 +513,9 @@ pub fn on_timer() {
 }
 
 fn schedule(cpu: usize) {
+    if CPU_CURRENT[cpu].load(Ordering::Acquire) == usize::MAX {
+        reap_pending(cpu);
+    }
     let mut tasks = TASKS.lock();
     let current = CPU_CURRENT[cpu].load(Ordering::Acquire);
     if current < MAX_AP_TASKS {
@@ -487,6 +602,7 @@ pub fn start(cpu: usize) -> ! {
     STARTED.store(true, Ordering::SeqCst);
     interrupts::enable();
     loop {
+        reap_pending(cpu);
         interrupts::halt();
     }
 }

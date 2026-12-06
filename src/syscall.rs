@@ -475,7 +475,6 @@ fn sys_mouse(pointer: u64) -> u64 {
 }
 
 static NEXT_THREAD_CPU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
-static NEXT_STACK_SLOT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 fn sys_thread_create(entry: u64, argument: u64) -> u64 {
     use core::sync::atomic::Ordering;
@@ -498,10 +497,9 @@ fn sys_thread_create(entry: u64, argument: u64) -> u64 {
         return u64::MAX;
     }
 
-    let slot = NEXT_STACK_SLOT.fetch_add(1, Ordering::Relaxed);
-    if slot >= user::USER_THREAD_STACK_SLOTS {
+    let Some(slot) = user::alloc_thread_stack_slot() else {
         return u64::MAX;
-    }
+    };
     let base = user::USER_THREAD_STACKS + slot as u64 * user::USER_THREAD_STACK_SIZE;
     let pages = user::USER_THREAD_STACK_SIZE / crate::memory::paging::PAGE_SIZE;
     let mut mapped = 0u64;
@@ -532,13 +530,24 @@ fn sys_thread_create(entry: u64, argument: u64) -> u64 {
             }
             undo += 1;
         }
+        user::free_thread_stack_slot(slot);
         return u64::MAX;
     }
 
     // A normal function entry expects RSP % 16 == 8 after the call pushes
     // the return address.  Leave the same shape so aligned SSE spills work.
     let stack_top = base + user::USER_THREAD_STACK_SIZE - 8;
-    match crate::ap_sched::spawn_user_thread_on(cpu, b"sfthread", entry, stack_top, cr3, argument) {
+    match crate::ap_sched::spawn_user_thread_stack_on(
+        cpu,
+        b"sfthread",
+        entry,
+        stack_top,
+        cr3,
+        argument,
+        base,
+        pages,
+        slot as u8,
+    ) {
         Some(id) => id,
         None => {
             let mut undo = 0u64;
@@ -549,6 +558,7 @@ fn sys_thread_create(entry: u64, argument: u64) -> u64 {
                 }
                 undo += 1;
             }
+            user::free_thread_stack_slot(slot);
             u64::MAX
         }
     }

@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "usb",
     "smp",
     "apspawn",
+    "apexit",
     "apsched",
     "apuspawn",
     "storage",
@@ -454,6 +455,7 @@ fn execute(command: &str, history: &History) {
         "usb" => usb_info(),
         "smp" => smp_info(),
         "apspawn" => ap_spawn(),
+        "apexit" => ap_exit_test(),
         "apsched" => ap_sched_info(),
         "apuspawn" => ap_user_spawn(),
         "storage" => storage_info(),
@@ -887,6 +889,39 @@ fn ahci_info() {
         }
         None => println!("ahci: no AHCI disk found"),
     }
+}
+
+fn ap_exit_test() {
+    let Some(info) = acpi::info() else {
+        println!("apexit: no ACPI MADT");
+        return;
+    };
+    let mut target = None;
+    for cpu in 1..info.cpu_count {
+        if smp::is_online(cpu) {
+            target = Some(cpu);
+            break;
+        }
+    }
+    let Some(cpu) = target else {
+        println!("apexit: no APs online");
+        return;
+    };
+    let mut spawned = 0;
+    for _ in 0..70 {
+        if ap_sched::spawn_on(cpu, b"exit", ap_sched::exit_test_main).is_some() {
+            spawned += 1;
+        } else {
+            break;
+        }
+        sched::sleep_ticks(2);
+    }
+    sched::sleep_ticks(5);
+    let stats = ap_sched::stats();
+    println!(
+        "apexit: {}/70 spawned, {} live AP task(s)",
+        spawned, stats.tasks
+    );
 }
 
 fn ap_spawn() {

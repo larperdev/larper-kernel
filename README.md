@@ -373,9 +373,12 @@ scripts/             build, USB image, run, test
   main thread posts work.  Thread creation maps a per-thread stack into an
   existing process address space and pins the helper to an AP; the Stockfish
   service uses this for multicore search.  mmap and file descriptors remain
-  CPU-0-only, and AP task slots are not reaped yet; there is one slot per
-  possible application processor (64), so the engine can size its pool from
-  every online core.
+  CPU-0-only.  A per-CPU pending-exit record lets the idle context reap a
+  finished task after it has switched off its kernel stack: thread-owned
+  stacks are unmapped and returned to a 64-slot bitmap, borrowed process
+  stacks stay with the process, and the task slot returns to Unused.  There
+  is one slot per possible application processor (64), so the engine can size
+  its pool from every online core and thread churn no longer exhausts slots.
 - Short in-memory spin locks defer task switches on the local CPU without
   masking interrupts; the AP task table and IPC use interrupt-safe locks.
   This prevents a timer from suspending a lock holder while another task spins
@@ -606,6 +609,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Engine info: desktop `engine` returns `threads 4 hash 512 cpus 4 nnue 1`
   under `-smp 4`, confirming the service sized the pool from the online CPUs
   and the table from free frames
+- AP reaping: the shell `apexit` command ran 70 spawn/exit cycles twice with
+  `70/70 spawned, 0 live AP task(s)` each time, and three `uworker` processes
+  exited and disappeared from `apsched`; no faults
 - New game: `new` resets the board, saves the start position, and asks the
   service to clear its histories and transposition table; a following
   `sfmove e2e4` still gets a Stockfish reply

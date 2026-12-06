@@ -272,6 +272,14 @@ fn spawn_user_thread_inner(
     task.set_name(name);
     prepare_fx(&mut task.fx);
     task.saved_rsp = unsafe { prepare_stack(slot) };
+    if crate::process::attach_thread(cr3).is_none() {
+        task.state = State::Unused;
+        drop(tasks);
+        if enabled {
+            interrupts::enable();
+        }
+        return None;
+    }
     drop(tasks);
     if enabled {
         interrupts::enable();
@@ -424,6 +432,7 @@ fn exit_current(cpu: usize, index: usize) -> ! {
     let idle_rsp = unsafe { ptr::addr_of_mut!((*IDLE_RSP.get())[cpu]) };
     gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
     crate::arch::cpu::write_cr3(KERNEL_CR3.load(Ordering::Acquire));
+    crate::process::note_cpu_root(cpu, KERNEL_CR3.load(Ordering::Acquire));
     let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
     unsafe {
         task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
@@ -465,6 +474,7 @@ fn reap_pending(cpu: usize) {
         }
         crate::user::free_thread_stack_slot(stack_slot as usize);
     }
+    crate::process::detach_thread(cr3);
     let mut tasks = TASKS.lock();
     if let Some(task) = tasks.get_mut(index) {
         if task.state == State::Dead {
@@ -551,6 +561,7 @@ fn schedule(cpu: usize) {
                 let idle_fx = unsafe { ptr::addr_of_mut!((*IDLE_FX.get())[cpu].bytes) as *mut u8 };
                 gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
                 crate::arch::cpu::write_cr3(KERNEL_CR3.load(Ordering::Acquire));
+                crate::process::note_cpu_root(cpu, KERNEL_CR3.load(Ordering::Acquire));
                 drop(tasks);
                 unsafe {
                     task_switch(old_rsp, *idle_rsp, old_fx, idle_fx);
@@ -583,6 +594,7 @@ fn schedule(cpu: usize) {
         gdt::set_rsp0(cpu, gdt::privilege_stack_top(cpu));
     }
     crate::arch::cpu::write_cr3(tasks[next].cr3);
+    crate::process::note_cpu_root(cpu, tasks[next].cr3);
     drop(tasks);
     compiler_fence(Ordering::SeqCst);
     unsafe {
@@ -592,6 +604,7 @@ fn schedule(cpu: usize) {
 
 pub fn start(cpu: usize) -> ! {
     KERNEL_CR3.store(crate::arch::cpu::read_cr3() & !0xFFF, Ordering::Release);
+    crate::process::note_cpu_root(cpu, KERNEL_CR3.load(Ordering::Acquire));
     CPU_CURRENT[cpu].store(usize::MAX, Ordering::Release);
     CPU_TICKS[cpu].store(0, Ordering::Relaxed);
     unsafe {

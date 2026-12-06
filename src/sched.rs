@@ -287,6 +287,7 @@ pub fn init() {
             (*sched).user_exited = false;
             (*sched).user_waiter = usize::MAX;
             (*sched).kernel_cr3 = cpu::read_cr3() & !0xFFF;
+            crate::process::note_cpu_root(0, (*sched).kernel_cr3);
             (*sched).initialized = true;
         }
     }
@@ -441,11 +442,16 @@ pub fn spawn_user(name: &[u8], entry: u64, stack: u64, cr3: u64) -> Option<u64> 
             task.user_stack = stack;
             task.cr3 = cr3;
             task.heap_break = user::USER_HEAP;
-            (*sched).foreground_active = true;
-            (*sched).user_exited = false;
-            (*sched).user_status = 0;
-            (*sched).user_waiter = usize::MAX;
-            Some(task.id)
+            if crate::process::attach_thread(cr3).is_none() {
+                task.state = State::Dead;
+                None
+            } else {
+                (*sched).foreground_active = true;
+                (*sched).user_exited = false;
+                (*sched).user_status = 0;
+                (*sched).user_waiter = usize::MAX;
+                Some(task.id)
+            }
         } else {
             None
         }
@@ -472,7 +478,12 @@ pub fn spawn_user_background(name: &[u8], entry: u64, stack: u64, cr3: u64) -> O
             task.user_stack = stack;
             task.cr3 = cr3;
             task.heap_break = user::USER_HEAP;
-            Some(task.id)
+            if crate::process::attach_thread(cr3).is_none() {
+                task.state = State::Dead;
+                None
+            } else {
+                Some(task.id)
+            }
         } else {
             None
         }
@@ -580,8 +591,10 @@ pub fn exit_current_user(status: u64) -> ! {
         let current = (*sched).current;
         let foreground = (*sched).tasks[current].foreground;
         let id = (*sched).tasks[current].id;
+        let cr3 = (*sched).tasks[current].cr3;
         ipc::close_owned(id);
         (*sched).tasks[current].state = State::Dead;
+        crate::process::detach_thread(cr3);
         (*sched).user_exits = (*sched).user_exits.wrapping_add(1);
         if foreground {
             (*sched).foreground_active = false;
@@ -710,6 +723,7 @@ unsafe fn schedule_locked(preempting: bool, from_user: bool) -> bool {
     }
     set_task_rsp0(next);
     cpu::write_cr3((*sched).tasks[next].cr3);
+    crate::process::note_cpu_root(0, (*sched).tasks[next].cr3);
 
     let old_rsp = ptr::addr_of_mut!((*sched).tasks[current].saved_rsp);
     let new_rsp = (*sched).tasks[next].saved_rsp;
@@ -956,6 +970,9 @@ pub fn kill(id: u64) -> bool {
             let task = &mut (*sched).tasks[index];
             if task.present && task.id == id && !task.is_idle && task.state != State::Dead {
                 task.state = State::Dead;
+                if task.user {
+                    crate::process::detach_thread(task.cr3);
+                }
                 killed = true;
                 break;
             }

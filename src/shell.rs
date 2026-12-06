@@ -149,6 +149,7 @@ pub fn run() -> ! {
     let mut history = History::new();
     loop {
         job::poll();
+        crate::process::reap();
         let length = read_line(&mut line, &mut history);
         if length == 0 {
             continue;
@@ -178,6 +179,7 @@ fn read_line(buffer: &mut [u8; LINE_SIZE], history: &mut History) -> usize {
             }
             ui::tick();
             job::poll();
+            crate::process::reap();
             let phase = pit::ticks() / 50;
             if phase != blink_phase {
                 blink_phase = phase;
@@ -963,6 +965,8 @@ fn ap_user_spawn() {
         };
         match ap_sched::spawn_user_on(cpu, b"uworker", image.entry, image.stack_top, image.root) {
             Some(id) => {
+                // The attached AP thread now owns the process lifetime.
+                process::destroy(&image);
                 println!("apuspawn: cpu {} task {} 'uworker'", cpu, id);
                 spawned += 1;
             }

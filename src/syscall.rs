@@ -40,6 +40,7 @@ const SYS_THREAD_UNPARK: u64 = 27;
 const SYS_CPU_COUNT: u64 = 28;
 const SYS_FAT_READ: u64 = 29;
 const SYS_FAT_WRITE: u64 = 30;
+const SYS_SLEEP: u64 = 31;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
@@ -173,6 +174,10 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         SYS_FAT_READ => sys_fat_read(frame.rdi, frame.rsi as usize, frame.rdx, frame.r10 as usize),
         SYS_FAT_WRITE => {
             sys_fat_write(frame.rdi, frame.rsi as usize, frame.rdx, frame.r10 as usize)
+        }
+        SYS_SLEEP => {
+            crate::sched::sleep_ticks(frame.rdi.clamp(1, 100));
+            0
         }
         SYS_YIELD => {
             let switched = if crate::sched::started() {

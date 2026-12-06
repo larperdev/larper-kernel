@@ -73,7 +73,9 @@ graphical environment.
   ring 3 on the application processors, with park/unpark scheduling, a
   reschedule IPI for immediate wake, and shared TT/history/network; the
   service sizes itself from the online CPU count and uses a 128 MiB hash on
-  up to four CPUs (64 MiB above that) within a 320 MiB engine heap
+  up to four CPUs (64 MiB above that) within a 320 MiB engine heap.  When
+  idle it sleeps between requests instead of busy-polling, so the BSP load
+  drops to 0%
 - Per-move time budgets plus depth caps: chess levels 1-8 map to 50 ms-3 s
   search budgets, and the service accepts depth-only, time-only, or combined
   limits
@@ -502,8 +504,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `perft 1 = 20`, `perft 2 = 400`, `perft 3 = 8902`, `perft 4 = 197281`
 - Btop: 100% BSP CPU while a worker runs, 63% long-run average, five tasks
   (main, idle, worker, echo, desktop), heap 1023/1024 KiB, ramfs 3 files,
-  and ring-3 preemption counters.  After a multicore `sfgo`, the dashboard
-  shows `cores 4`, `AP tasks 3`, and live `AP ticks` for the engine workers
+  and ring-3 preemption counters.  At idle the dashboard shows BSP 0%, the
+  engine task `blocked`, `cores 4`, and `AP tasks 3`; a following `sfgo`
+  still wakes it and returns a move
 - One keypress producing one character; no legacy ATA probe on q35/AHCI
 - SMP: QEMU `-smp 4` reports four MADT CPUs; APs 1-3 come online through
   INIT-SIPI-SIPI; `apspawn` starts workers on each AP; with two workers per

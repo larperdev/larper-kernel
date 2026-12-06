@@ -38,7 +38,7 @@ extern "C" long channel_send(long channel, const void* buffer, unsigned long len
 extern "C" long channel_recv(long channel, void* buffer, unsigned long capacity);
 extern "C" long channel_close(long channel);
 extern "C" long service_register(const char* name, long channel);
-extern "C" void task_yield(void);
+extern "C" void sleep_ticks(long ticks);
 
 static inline long syscall1(long number, long argument) {
     long result;
@@ -203,7 +203,7 @@ int main() {
         do {
             length = channel_recv(channel, buffer, sizeof(buffer));
             if (length < 0)
-                task_yield();
+                sleep_ticks(1);
         } while (length < 0);
 
         const std::string request(buffer, std::size_t(length));

@@ -19,6 +19,7 @@ typedef __builtin_va_list va_list;
 #define SYS_THREAD_PARK 26
 #define SYS_THREAD_UNPARK 27
 #define SYS_CPU_COUNT 28
+#define SYS_SLEEP 31
 #define SYS_YIELD 8
 
 static inline long syscall1(long number, long a) {
@@ -141,6 +142,10 @@ long debug_write(const char *buffer, size_t length) {
 
 void task_yield(void) {
     syscall1(SYS_YIELD, 0);
+}
+
+void sleep_ticks(long ticks) {
+    syscall1(SYS_SLEEP, ticks);
 }
 
 long thread_create(void (*entry)(void *), void *argument) {

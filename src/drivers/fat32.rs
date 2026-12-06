@@ -741,7 +741,8 @@ fn split_path(path: &str) -> Result<(&str, &str), Error> {
 }
 
 fn valid_83_char(byte: u8) -> bool {
-    (0x20..=0x7E).contains(&byte) && !b"\"*+,/:;<=>?[\\]|".contains(&byte)
+    // 0x20 is the padding character, never a valid character inside a name.
+    (0x21..=0x7E).contains(&byte) && !b"\"*+,/:;<=>?[\\]|".contains(&byte)
 }
 
 fn short_name_field(name: &str) -> Result<([u8; 11], u8), Error> {

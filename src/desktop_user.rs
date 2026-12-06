@@ -833,6 +833,7 @@ impl Desktop {
             self.log.push(b"help  echo  start  chess  btop  about  clear  exit");
             self.log.push(b"engine  sfgo  sfmove e2e4  (Stockfish)");
             self.log.push(b"level [1-8]  save/load the chess level");
+            self.log.push(b"new  reset the game and clear engine history");
             self.log.push(b"save  write the current game to USB storage");
         } else if line == b"clear" {
             self.log.clear();
@@ -848,6 +849,12 @@ impl Desktop {
             self.open_btop();
         } else if line == b"start" {
             self.open_menu();
+        } else if line == b"new" || line == b"newgame" {
+            self.new_game();
+            self.log.push(b"game: new position");
+            if self.chess.visible {
+                self.redraw_chess();
+            }
         } else if line == b"save" {
             if self.save_game() {
                 self.log.push(b"game: saved");
@@ -1256,13 +1263,7 @@ impl Desktop {
         let local_y = y.saturating_sub(self.chess.y);
         let (nx, ny, nw, nh) = NEW_BUTTON;
         if inside(local_x, local_y, nx, ny, nw, nh) {
-            self.chess.game.reset();
-            self.chess.game.clear_note();
-            self.engine.thinking = false;
-            self.engine.probe = false;
-            self.engine.pending = 0;
-            self.engine.resume = false;
-            self.save_game();
+            self.new_game();
             self.redraw_chess();
             return;
         }
@@ -1286,6 +1287,17 @@ impl Desktop {
                 self.redraw_chess();
             }
         }
+    }
+
+    fn new_game(&mut self) {
+        self.chess.game.reset();
+        self.chess.game.clear_note();
+        self.engine.thinking = false;
+        self.engine.probe = false;
+        self.engine.pending = 0;
+        self.engine.resume = false;
+        self.save_game();
+        self.engine_send(b"newgame");
     }
 
     fn save_game(&mut self) -> bool {

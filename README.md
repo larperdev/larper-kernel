@@ -184,6 +184,7 @@ The first screen is the userspace environment.  Type into the terminal:
 | `start` | open the Start menu |
 | `chess` | open the windowed chess app |
 | `level [1-8]` | show or set the chess level (saved to USB storage) |
+| `new` | reset the board and clear the engine's histories/TT |
 | `save` | write the current chess position to `/larper.game` |
 | `sfmove <uci>` | play a move and let Stockfish reply |
 | `engine` | query the Stockfish service (threads, hash, CPUs, NNUE) |
@@ -541,6 +542,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   the real reply `c7c5` in the chess window
 - Engine info: desktop `engine` returns `threads 4 hash 128 cpus 4 nnue 1`
   under `-smp 4`, confirming the service sized itself from the online CPUs
+- New game: `new` resets the board, saves the start position, and asks the
+  service to clear its histories and transposition table; a following
+  `sfmove e2e4` still gets a Stockfish reply
 - Persistence: with an emulated USB FAT32 volume, desktop `level 6` writes
   `/larper.cfg` with `level`, `chess_x`/`chess_y`, and
   `term_x`/`term_y`/`term_w`/`term_h`; kernel-shell `fatcat /larper.cfg` reads

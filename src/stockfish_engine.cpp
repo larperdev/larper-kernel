@@ -6,6 +6,7 @@
 //
 //   ping <reply> <id>                       -> pong <id>
 //   info <reply> <id>                       -> info <id> threads ... hash ...
+//   newgame                                  -> clears histories and the TT
 //   search <reply> <id> <depth> <movetime_ms> <fen>
 //                                           -> bestmove <id> <move> nodes <count>
 //   quit                                    -> exits
@@ -219,6 +220,9 @@ int main() {
                            "info " + id + " threads " + std::to_string(threadCount) + " hash "
                              + std::to_string(hashMb) + " cpus " + std::to_string(detectedCpus)
                              + " nnue 1");
+        } else if (request == "newgame") {
+            threads.clear();
+            tt.clear(threads);
         } else if (request.rfind("ping ", 0) == 0) {
             std::string       rest = request.substr(5);
             const std::size_t split = rest.find(' ');

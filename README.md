@@ -179,7 +179,7 @@ The first screen is the userspace environment.  Type into the terminal:
 | `level [1-8]` | show or set the chess level (saved to USB storage) |
 | `save` | write the current chess position to `/larper.game` |
 | `sfmove <uci>` | play a move and let Stockfish reply |
-| `engine` | connect to the Stockfish service and report status |
+| `engine` | query the Stockfish service (threads, hash, CPUs, NNUE) |
 | `sfgo` | run a start-position Stockfish probe search |
 | `btop` | open the live system dashboard |
 | `about` | open the floating About window |
@@ -523,6 +523,8 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   returns in ~560 ms on TCG (depth 1 is the first time check); depth-only
   `sfprobe 8 0` returns in ~1 s, and a 200 ms level-3 `sfmove e2e4` produces
   the real reply `c7c5` in the chess window
+- Engine info: desktop `engine` returns `threads 4 hash 128 cpus 4 nnue 1`
+  under `-smp 4`, confirming the service sized itself from the online CPUs
 - Persistence: with an emulated USB FAT32 volume, desktop `level 6` writes
   `/larper.cfg`; kernel-shell `fatcat /larper.cfg` reads `level=6` and
   `storage` reports the 64 MiB USB backend.  After a reboot the desktop logs

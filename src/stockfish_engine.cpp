@@ -5,6 +5,7 @@
 // "engine".  Requests are newline-free ASCII messages:
 //
 //   ping <reply> <id>                       -> pong <id>
+//   info <reply> <id>                       -> info <id> threads ... hash ...
 //   search <reply> <id> <depth> <movetime_ms> <fen>
 //                                           -> bestmove <id> <move> nodes <count>
 //   quit                                    -> exits
@@ -173,7 +174,8 @@ int main() {
     };
     updates.onStart = []() {};
 
-    long threadCount = cpu_count();
+    const long detectedCpus = cpu_count();
+    long       threadCount  = detectedCpus;
     if (threadCount < 1)
         threadCount = 1;
     if (threadCount > 16)
@@ -207,6 +209,16 @@ int main() {
         const std::string request(buffer, std::size_t(length));
         if (request == "quit") {
             break;
+        } else if (request.rfind("info ", 0) == 0) {
+            std::string       rest = request.substr(5);
+            const std::size_t split = rest.find(' ');
+            const long        reply_channel = parse_uint(rest.substr(0, split), 0);
+            const std::string id = split == std::string::npos ? "0" : rest.substr(split + 1);
+            if (reply_channel > 0)
+                send_reply(reply_channel,
+                           "info " + id + " threads " + std::to_string(threadCount) + " hash "
+                             + std::to_string(hashMb) + " cpus " + std::to_string(detectedCpus)
+                             + " nnue 1");
         } else if (request.rfind("ping ", 0) == 0) {
             std::string       rest = request.substr(5);
             const std::size_t split = rest.find(' ');

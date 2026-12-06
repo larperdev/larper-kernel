@@ -6,7 +6,6 @@
 
 use core::ptr;
 
-use crate::arch::pit;
 use crate::drivers::pci;
 use crate::memory::paging;
 use crate::sync::{SpinLock, SyncUnsafeCell};
@@ -261,19 +260,19 @@ fn ensure_mmio(physical: u64) -> Option<usize> {
 }
 
 fn wait_ms(milliseconds: u64) {
-    let start = pit::uptime_ms();
-    while pit::uptime_ms().wrapping_sub(start) < milliseconds {
+    let start = crate::arch::cpu::tsc_ms();
+    while crate::arch::cpu::tsc_ms().wrapping_sub(start) < milliseconds {
         core::hint::spin_loop();
     }
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool, milliseconds: u64) -> bool {
-    let start = pit::uptime_ms();
+    let start = crate::arch::cpu::tsc_ms();
     loop {
         if condition() {
             return true;
         }
-        if pit::uptime_ms().wrapping_sub(start) >= milliseconds {
+        if crate::arch::cpu::tsc_ms().wrapping_sub(start) >= milliseconds {
             return false;
         }
         core::hint::spin_loop();
@@ -388,14 +387,14 @@ impl Controller {
         mut accept: impl FnMut(&Event) -> bool,
         milliseconds: u64,
     ) -> Result<Event, &'static str> {
-        let start = pit::uptime_ms();
+        let start = crate::arch::cpu::tsc_ms();
         loop {
             while let Some(event) = self.pop_event() {
                 if accept(&event) {
                     return Ok(event);
                 }
             }
-            if pit::uptime_ms().wrapping_sub(start) >= milliseconds {
+            if crate::arch::cpu::tsc_ms().wrapping_sub(start) >= milliseconds {
                 let dma = dma_data();
                 xlog!(
                     "event timeout: idx {} cycle {} last {} cycle {} kind {} code {} expected {:#x}",

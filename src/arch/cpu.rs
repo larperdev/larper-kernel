@@ -1,6 +1,51 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::println;
+
+static TSC_PER_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Read the time-stamp counter.  This source keeps advancing with interrupts
+/// disabled, unlike the PIT tick counter.
+#[inline]
+pub fn rdtsc() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    ((high as u64) << 32) | low as u64
+}
+
+/// Calibrate the TSC against the 100 Hz PIT.  Must run with interrupts enabled.
+pub fn calibrate_tsc() -> bool {
+    let start_tsc = rdtsc();
+    let start_ticks = crate::arch::pit::ticks();
+    if !crate::arch::pit::wait_ticks(10) {
+        return false;
+    }
+    let elapsed_ticks = crate::arch::pit::ticks().wrapping_sub(start_ticks);
+    let elapsed_tsc = rdtsc().wrapping_sub(start_tsc);
+    if elapsed_ticks == 0 || elapsed_tsc < 10_000 {
+        return false;
+    }
+    let per_ms = elapsed_tsc / (elapsed_ticks * 10);
+    if per_ms == 0 {
+        return false;
+    }
+    TSC_PER_MS.store(per_ms, Ordering::Release);
+    true
+}
+
+/// Milliseconds from a source that works with interrupts masked.  Falls back
+/// to the PIT if calibration was unavailable.
+#[inline]
+pub fn tsc_ms() -> u64 {
+    match core::num::NonZeroU64::new(TSC_PER_MS.load(Ordering::Acquire)) {
+        Some(per_ms) => rdtsc() / per_ms.get(),
+        None => crate::arch::pit::uptime_ms(),
+    }
+}
 
 #[inline]
 unsafe fn outb(port: u16, value: u8) {

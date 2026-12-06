@@ -140,6 +140,9 @@ pub extern "C" fn kernel_main(boot_info_address: u64, magic: u32) -> ! {
     );
 
     arch::interrupts::enable();
+    if !arch::cpu::calibrate_tsc() {
+        println!("tsc: calibration failed; using PIT deadlines");
+    }
     smp::init();
     ui::refresh();
     println!("interrupts: enabled (timer {} Hz)", arch::pit::FREQUENCY_HZ);

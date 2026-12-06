@@ -381,7 +381,11 @@ scripts/             build, USB image, run, test
   main thread posts work.  Thread creation maps a per-thread stack into an
   existing process address space and pins the helper to an AP; the Stockfish
   service uses this for multicore search.  mmap and file descriptors remain
-  CPU-0-only.  A per-CPU pending-exit record lets the idle context reap a
+  CPU-0-only.  Every loaded address space is registered with an immutable
+  root, owned mappings, an owner refcount, and a thread refcount.  BSP and AP
+  user threads attach and detach after switching off the root; the shell
+  reaper frees one only when it is ownerless, threadless, and no CPU has the
+  root loaded.  A per-CPU pending-exit record lets the idle context reap a
   finished task after it has switched off its kernel stack: thread-owned
   stacks are unmapped and returned to a 64-slot bitmap, borrowed process
   stacks stay with the process, and the task slot returns to Unused.  There
@@ -630,6 +634,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   logged flush failure) instead of hanging, and finishes with a clean fsck.
 - FAT timestamps: a file created from the shell showed the current RTC date
   and time (`2026-12-06 12:37` in the guest) instead of 1980-01-01
+- Address-space lifetime: two desktop exit/relaunch cycles left free frames
+  at 301,597 then 301,594 (three frames difference), proving the old root,
+  heap, ELF, and stacks were reaped; the 20-vCPU engine gate still passed
 - GUI isolation: with xHCI timeouts occurring during a desktop session, the
   framebuffer stayed clean and the terminal prompt remained usable; kernel
   logs appeared only in the serial log

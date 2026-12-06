@@ -78,7 +78,9 @@ const BULK_TIMEOUT_MS: u64 = 15000;
 macro_rules! xlog {
     ($($arg:tt)*) => {
         if DEBUG {
-            crate::println!("xhci: {}", format_args!($($arg)*));
+            // Driver diagnostics go to the serial log only.  The desktop owns
+            // the framebuffer, and console output here would paint over it.
+            crate::console::emergency_print(format_args!("xhci: {}\n", format_args!($($arg)*)));
         }
     };
 }

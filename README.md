@@ -384,6 +384,10 @@ scripts/             build, USB image, run, test
   stacks stay with the process, and the task slot returns to Unused.  There
   is one slot per possible application processor (64), so the engine can size
   its pool from every online core and thread churn no longer exhausts slots.
+- The desktop owns the framebuffer while it runs: kernel console output goes
+  to the serial log instead of painting over the UI, and `SYS_KEY` stops
+  consuming serial bytes so driver logs cannot become terminal input.
+  Driver diagnostics are serial-only.
 - Short in-memory spin locks defer task switches on the local CPU without
   masking interrupts; the AP task table and IPC use interrupt-safe locks.
   This prevents a timer from suspending a lock holder while another task spins
@@ -619,6 +623,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   `fsck.fat` was clean.  The same write over xHCI persisted; heavy `fattest`
   still loses bulk-IN completions but now times out and recovers (including a
   logged flush failure) instead of hanging, and finishes with a clean fsck.
+- GUI isolation: with xHCI timeouts occurring during a desktop session, the
+  framebuffer stayed clean and the terminal prompt remained usable; kernel
+  logs appeared only in the serial log
 - AP reaping: the shell `apexit` command ran 70 spawn/exit cycles twice with
   `70/70 spawned, 0 live AP task(s)` each time, and three `uworker` processes
   exited and disappeared from `apsched`; no faults

@@ -24,6 +24,7 @@ const SYS_CHANNEL_RECV: u64 = 17;
 const SYS_SERVICE_LOOKUP: u64 = 20;
 const SYS_FAT_READ: u64 = 29;
 const SYS_FAT_WRITE: u64 = 30;
+const SYS_GRAPHICS: u64 = 32;
 const SETTINGS_PATH: &[u8] = b"/larper.cfg";
 const GAME_PATH: &[u8] = b"/larper.game";
 
@@ -690,6 +691,7 @@ impl Desktop {
     }
 
     fn run(&mut self) -> ! {
+        unsafe { syscall(SYS_GRAPHICS, 1, 0, 0) };
         self.load_settings();
         self.load_game();
         self.draw_desktop();
@@ -842,7 +844,10 @@ impl Desktop {
         } else if line == b"exit" {
             self.save_settings();
             self.save_game();
-            unsafe { syscall(SYS_EXIT, 0, 0, 0) };
+            unsafe {
+                syscall(SYS_GRAPHICS, 0, 0, 0);
+                syscall(SYS_EXIT, 0, 0, 0)
+            };
         } else if line == b"about" {
             self.open_about();
         } else if line == b"chess" {

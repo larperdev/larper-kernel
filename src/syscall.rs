@@ -41,6 +41,7 @@ const SYS_CPU_COUNT: u64 = 28;
 const SYS_FAT_READ: u64 = 29;
 const SYS_FAT_WRITE: u64 = 30;
 const SYS_SLEEP: u64 = 31;
+const SYS_GRAPHICS: u64 = 32;
 const FB_USER_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 static MODULE: SpinLock<Option<(u64, u64)>> = SpinLock::new(None);
@@ -177,6 +178,10 @@ pub fn dispatch(frame: *mut InterruptFrame) {
         }
         SYS_SLEEP => {
             crate::sched::sleep_ticks(frame.rdi.clamp(1, 100));
+            0
+        }
+        SYS_GRAPHICS => {
+            crate::console::set_graphics(frame.rdi != 0);
             0
         }
         SYS_YIELD => {

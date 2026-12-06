@@ -1,8 +1,26 @@
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::drivers::{framebuffer, serial, vga};
 use crate::multiboot::FramebufferInfo;
 use crate::sync::SpinLock;
+
+/// Set while a graphical app owns the framebuffer.  Kernel console output
+/// still reaches the serial log but must not paint over the UI.
+static GRAPHICS_OWNED: AtomicBool = AtomicBool::new(false);
+
+pub fn graphics_owned() -> bool {
+    GRAPHICS_OWNED.load(Ordering::Acquire)
+}
+
+pub fn set_graphics(owned: bool) {
+    GRAPHICS_OWNED.store(owned, Ordering::Release);
+    serial::emergency_write_bytes(if owned {
+        b"console: framebuffer suppressed\n"
+    } else {
+        b"console: framebuffer restored\n"
+    });
+}
 
 pub struct Console {
     vga: vga::Writer,
@@ -18,16 +36,22 @@ impl Console {
     }
 
     fn begin_output(&mut self) {
-        self.framebuffer.begin_output();
+        if !GRAPHICS_OWNED.load(Ordering::Acquire) {
+            self.framebuffer.begin_output();
+        }
     }
 
     fn end_output(&mut self) {
-        self.framebuffer.end_output();
+        if !GRAPHICS_OWNED.load(Ordering::Acquire) {
+            self.framebuffer.end_output();
+        }
     }
 
     fn write_byte(&mut self, byte: u8) {
-        self.vga.write_byte(byte);
-        self.framebuffer.write_byte(byte);
+        if !GRAPHICS_OWNED.load(Ordering::Acquire) {
+            self.vga.write_byte(byte);
+            self.framebuffer.write_byte(byte);
+        }
         if byte == b'\n' {
             serial::write_byte(b'\r');
         }
@@ -35,13 +59,17 @@ impl Console {
     }
 
     fn set_color(&mut self, color: u8) {
-        self.vga.set_color(color);
-        self.framebuffer.set_vga_color(color);
+        if !GRAPHICS_OWNED.load(Ordering::Acquire) {
+            self.vga.set_color(color);
+            self.framebuffer.set_vga_color(color);
+        }
     }
 
     fn clear(&mut self) {
-        self.vga.clear();
-        self.framebuffer.clear_text();
+        if !GRAPHICS_OWNED.load(Ordering::Acquire) {
+            self.vga.clear();
+            self.framebuffer.clear_text();
+        }
         for byte in b"\x1b[2J\x1b[H" {
             serial::write_byte(*byte);
         }

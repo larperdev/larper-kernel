@@ -7,5 +7,12 @@ use crate::drivers::serial;
 /// wakes it every 10 ms, so this costs almost no CPU time.
 pub fn read_byte() -> Option<u8> {
     keyboard::poll();
-    keyboard::pop().or_else(serial::read_byte)
+    if let Some(key) = keyboard::pop() {
+        return Some(key);
+    }
+    if crate::console::graphics_owned() {
+        None
+    } else {
+        serial::read_byte()
+    }
 }

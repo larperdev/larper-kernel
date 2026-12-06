@@ -191,7 +191,10 @@ cluster.  All allocated data ends within the first 176 MiB, so a
 allocation.  The physical `PDU15_8G` was written this way and then booted from
 the stick itself: GRUB loaded the NNUE kernel, the module mapped, and the
 engine reported `threads 4 hash 512 cpus 4 nnue 1`
-([physical boot](docs/stick-boot.png)).  Never point `dd` at a mounted device,
+([physical boot](docs/stick-boot.png)).  The final image includes AP reaping,
+durable FAT saves, TSC timeouts, RAM-sized hash, and framebuffer log
+isolation; it was rewritten after those changes and re-verified from the
+physical stick.  Never point `dd` at a mounted device,
 at a device smaller than the image, or at the host disk.
 
 Framebuffer boot under QEMU:

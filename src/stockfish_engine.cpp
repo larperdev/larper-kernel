@@ -64,6 +64,26 @@ static void log_line(const char* text) {
     debug_write(text, length);
 }
 
+// Size the transposition table from the frames the kernel reports free after
+// the worker pool and its stacks have been allocated.  Leave 384 MiB for the
+// kernel, desktop, and search headroom; cap at 512 MiB so the 2 GiB user heap
+// window still covers 64 workers plus the table.
+static int choose_hash_mb() {
+    unsigned long info[19] = {};
+    if (syscall1(21, (long) info) != 0)
+        return 64;
+
+    const unsigned long freeMb    = info[3] * 4096UL / (1024UL * 1024UL);
+    const unsigned long reserveMb = 384;
+    if (freeMb <= reserveMb + 64)
+        return 64;
+
+    unsigned long candidate = freeMb - reserveMb;
+    if (candidate > 512)
+        candidate = 512;
+    return int(candidate);
+}
+
 static void add_options(OptionsMap& options) {
     options.add("Threads", Option(1, 1, 64));
     options.add("Hash", Option(16, 1, 1024));
@@ -183,7 +203,7 @@ int main() {
         threadCount = 64;
     threads.set(NumaConfig{}, shared, updates, usize(threadCount));
     log_line(("engine: pool " + std::to_string(threads.size()) + " workers\n").c_str());
-    const int hashMb = threadCount <= 4 ? 128 : 64;
+    const int hashMb = choose_hash_mb();
     tt.resize(hashMb, threads);
 
     const long channel = channel_create();

@@ -73,8 +73,9 @@ graphical environment.
   ring 3 on the application processors, with park/unpark scheduling, a
   reschedule IPI for immediate wake, and shared TT/history/network; the
   service sizes itself from the online CPU count (up to the kernel's 64-CPU
-  limit) and uses a 128 MiB hash on up to four CPUs (64 MiB above that).
-  The user heap grows in 128 MiB chunks, so a 64-thread pool's worker state
+  limit) and sizes the hash from the frames left free after the worker pool
+  (64 MiB minimum, 512 MiB cap).  The user heap grows in 128 MiB chunks, so a
+  64-thread pool's worker state
   is mapped only as it is allocated.  When
   idle it sleeps between requests instead of busy-polling, so the BSP load
   drops to 0%
@@ -254,7 +255,7 @@ search budgets (50 ms up to 3 s, with a depth cap) when the engine service is
 available.  `Esc` closes the window.
 The pieces and board are original Larper assets.
 
-On a 64-vCPU, 3 GiB guest the desktop reports `threads 64 hash 64 cpus 64
+On a 64-vCPU, 3 GiB guest the desktop reports `threads 64 hash 512 cpus 64
 nnue 1`; `sfmove e2e4` plays the move and Stockfish replies `a7a6`
 ([engine screenshot](docs/engine64.png)).
 
@@ -370,6 +371,11 @@ scripts/             build, USB image, run, test
   CPU-0-only, and AP task slots are not reaped yet; there is one slot per
   possible application processor (64), so the engine can size its pool from
   every online core.
+- Short in-memory spin locks defer task switches on the local CPU without
+  masking interrupts; the AP task table and IPC use interrupt-safe locks.
+  This prevents a timer from suspending a lock holder while another task spins
+  with interrupts masked.  xHCI deadlines come from the calibrated TSC, so
+  they still expire inside `int 0x80` syscalls when interrupts are masked.
 - The syscall/scheduler ownership on CPU 0 is still the original single-CPU
   path.  A vector-65 reschedule IPI wakes parked AP workers; IOAPIC routing
   and unified cross-CPU process state are next.
@@ -563,7 +569,7 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   returns `e2e4` at 2518 nodes for the start position, and `sfmove e2e4`
   produces a real Stockfish reply (`e7e5`) in the chess window
 - 64-vCPU USB session: a 64-vCPU, 3 GiB guest boots the desktop with the
-  emulated xHCI stick, `engine` reports `threads 64 hash 64 cpus 64 nnue 1`,
+  emulated xHCI stick, `engine` reports `threads 64 hash 512 cpus 64 nnue 1`,
   `level 3` writes `/larper.cfg`, and `sfmove e2e4` gets the Stockfish reply
   `a7a6` and saves `rnbqkbnr/1ppppppp/p7/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq
   - 0 2` to `/larper.game`; `fsck.fat` is clean.  A second boot of the same
@@ -592,8 +598,9 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
   returns in ~560 ms on TCG (depth 1 is the first time check); depth-only
   `sfprobe 8 0` returns in ~1 s, and a 200 ms level-3 `sfmove e2e4` produces
   the real reply `c7c5` in the chess window
-- Engine info: desktop `engine` returns `threads 4 hash 128 cpus 4 nnue 1`
-  under `-smp 4`, confirming the service sized itself from the online CPUs
+- Engine info: desktop `engine` returns `threads 4 hash 512 cpus 4 nnue 1`
+  under `-smp 4`, confirming the service sized the pool from the online CPUs
+  and the table from free frames
 - New game: `new` resets the board, saves the start position, and asks the
   service to clear its histories and transposition table; a following
   `sfmove e2e4` still gets a Stockfish reply

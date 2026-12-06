@@ -73,7 +73,7 @@ pub enum Error {
 impl Error {
     pub fn message(self) -> &'static str {
         match self {
-            Self::NoDisk => "no AHCI disk",
+            Self::NoDisk => "no block device",
             Self::NotFat32 => "no FAT32 volume found",
             Self::Io => "block device access failed",
             Self::NotFound => "no such file or directory",

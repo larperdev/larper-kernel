@@ -137,10 +137,11 @@ If QEMU/OVMF or `mtools` are not installed locally, the scripts use the Docker
 image named by `QEMU_IMAGE` / `TOOLS_IMAGE` (default `lnt-qemu:latest`).  That
 image must contain QEMU, OVMF, `mkfs.fat`, `mmd`, `mcopy`, and `parted`.
 
-`make usb-image-nnue` copies `build/nnue.nnue` into the image as
-`/boot/nn-cffaa7088d7d.nnue`.  Put a copy of the 132 MiB Stockfish net there
-(it is not committed to the repository); without it the image still boots and
-the chess app uses its built-in fallback engine.
+`make usb-image` omits the net.  `make usb-image-nnue` copies
+`build/nnue.nnue` into the image as `/boot/nn-cffaa7088d7d.nnue` and boots the
+GRUB module config.  Put a copy of the 132 MiB Stockfish net there (it is not
+committed to the repository); without it the NNUE image still boots and the
+chess app uses its built-in fallback engine.
 
 ## Build and run
 

@@ -13,6 +13,10 @@ TOOLS_IMAGE="${TOOLS_IMAGE:-${QEMU_IMAGE:-lnt-qemu:latest}}"
 NNUE_FILE="${NNUE_FILE:-$ROOT/build/nnue.nnue}"
 NNUE_REL="${NNUE_FILE#"$ROOT/"}"
 NNUE_NAME="nn-cffaa7088d7d.nnue"
+case "${GRUB_CFG:-}" in
+    *nnue*) INCLUDE_NNUE="${INCLUDE_NNUE:-1}" ;;
+    *) INCLUDE_NNUE="${INCLUDE_NNUE:-0}" ;;
+esac
 
 "$ROOT/scripts/build.sh"
 
@@ -28,7 +32,7 @@ populate_host() {
     mmd -i "$IMAGE@@1M" ::/EFI ::/EFI/BOOT ::/boot
     mcopy -i "$IMAGE@@1M" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
     mcopy -i "$IMAGE@@1M" build/kernel.elf ::/boot/kernel.elf
-    if [ -f "$NNUE_FILE" ]; then
+    if [ "$INCLUDE_NNUE" = 1 ] && [ -f "$NNUE_FILE" ]; then
         mcopy -i "$IMAGE@@1M" "$NNUE_FILE" "::/boot/$NNUE_NAME"
     fi
 }
@@ -40,7 +44,7 @@ populate_docker() {
          mmd -i '$IMAGE_REL@@1M' ::/EFI ::/EFI/BOOT ::/boot && \
          mcopy -i '$IMAGE_REL@@1M' build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI && \
          mcopy -i '$IMAGE_REL@@1M' build/kernel.elf ::/boot/kernel.elf && \
-         if [ -f '$NNUE_REL' ]; then mcopy -i '$IMAGE_REL@@1M' '$NNUE_REL' ::/boot/$NNUE_NAME; fi"
+         if [ '$INCLUDE_NNUE' = 1 ] && [ -f '$NNUE_REL' ]; then mcopy -i '$IMAGE_REL@@1M' '$NNUE_REL' ::/boot/$NNUE_NAME; fi"
 }
 
 if command -v mkfs.fat >/dev/null 2>&1 && command -v mmd >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1; then
@@ -53,9 +57,11 @@ else
 fi
 
 echo "USB image: $IMAGE"
-if [ -f "$NNUE_FILE" ]; then
+if [ "$INCLUDE_NNUE" = 1 ] && [ -f "$NNUE_FILE" ]; then
     echo "NNUE net:  included as /boot/$NNUE_NAME"
-else
+elif [ "$INCLUDE_NNUE" = 1 ]; then
     echo "NNUE net:  not present ($NNUE_FILE); chess will use the built-in fallback"
+else
+    echo "NNUE net:  not included (use make usb-image-nnue)"
 fi
 parted -s "$IMAGE" unit s print

@@ -537,11 +537,12 @@ userspace desktop has been verified under OVMF/VNC at 800x600 with:
 - Engine info: desktop `engine` returns `threads 4 hash 128 cpus 4 nnue 1`
   under `-smp 4`, confirming the service sized itself from the online CPUs
 - Persistence: with an emulated USB FAT32 volume, desktop `level 6` writes
-  `/larper.cfg` together with `chess_x`/`chess_y`; kernel-shell
-  `fatcat /larper.cfg` reads the values and `storage` reports the USB backend.
-  After a reboot the desktop logs `settings: loaded`, `level` reports 6, and
-  the chess window opens at the saved position and Level 6.  The xHCI MMIO
-  remap fix keeps subsequent kernel USB access fault-free
+  `/larper.cfg` with `level`, `chess_x`/`chess_y`, and
+  `term_x`/`term_y`/`term_w`/`term_h`; kernel-shell `fatcat /larper.cfg` reads
+  them and `storage` reports the USB backend.  After a reboot the desktop logs
+  `settings: loaded`, restores the terminal at 20,30 500x300, and opens the
+  chess window at its saved position and Level 6.  The xHCI MMIO remap fix
+  keeps subsequent kernel USB access fault-free
 - FAT long names: desktop `save` creates `/larper.game` with a
   `LARPER~1.GAM` short alias and LFN entry; host `mdir` shows the long name,
   kernel `fatcat /larper.game` reads the FEN, and `fsck.fat -n` reports no

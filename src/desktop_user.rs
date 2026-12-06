@@ -922,13 +922,14 @@ impl Desktop {
         }
 
         if !left {
-            let chess_moved = self.chess.dragging;
+            let layout_changed =
+                self.chess.dragging || self.terminal.dragging || self.terminal.resizing;
             self.about.dragging = false;
             self.about.resizing = false;
             self.chess.dragging = false;
             self.terminal.dragging = false;
             self.terminal.resizing = false;
-            if chess_moved {
+            if layout_changed {
                 self.save_settings();
             }
         }
@@ -1331,7 +1332,7 @@ impl Desktop {
     }
 
     fn load_settings(&mut self) {
-        let mut buffer = [0u8; 64];
+        let mut buffer = [0u8; 128];
         let length = unsafe {
             syscall4(
                 SYS_FAT_READ,
@@ -1349,6 +1350,10 @@ impl Desktop {
         let mut level = None;
         let mut chess_x = None;
         let mut chess_y = None;
+        let mut terminal_x = None;
+        let mut terminal_y = None;
+        let mut terminal_width = None;
+        let mut terminal_height = None;
         for line in text.split(|byte| *byte == b'\n') {
             if let Some(value) = line.strip_prefix(b"level=") {
                 level = parse_u64(value).map(|value| value as u8);
@@ -1356,6 +1361,14 @@ impl Desktop {
                 chess_x = parse_u64(value).map(|value| value as usize);
             } else if let Some(value) = line.strip_prefix(b"chess_y=") {
                 chess_y = parse_u64(value).map(|value| value as usize);
+            } else if let Some(value) = line.strip_prefix(b"term_x=") {
+                terminal_x = parse_u64(value).map(|value| value as usize);
+            } else if let Some(value) = line.strip_prefix(b"term_y=") {
+                terminal_y = parse_u64(value).map(|value| value as usize);
+            } else if let Some(value) = line.strip_prefix(b"term_w=") {
+                terminal_width = parse_u64(value).map(|value| value as usize);
+            } else if let Some(value) = line.strip_prefix(b"term_h=") {
+                terminal_height = parse_u64(value).map(|value| value as usize);
             }
         }
         if let Some(level) = level {
@@ -1367,11 +1380,30 @@ impl Desktop {
             self.chess.x = x.min(max_x).max(8);
             self.chess.y = y.min(max_y).max(8);
         }
+        if let (Some(width), Some(height)) = (terminal_width, terminal_height) {
+            self.terminal.width = width.clamp(420, self.screen.width.saturating_sub(8).max(420));
+            self.terminal.height = height.clamp(
+                220,
+                self.screen.height.saturating_sub(40).max(220),
+            );
+        }
+        if let (Some(x), Some(y)) = (terminal_x, terminal_y) {
+            let max_x = self
+                .screen
+                .width
+                .saturating_sub(self.terminal.width + 8);
+            let max_y = self
+                .screen
+                .height
+                .saturating_sub(32 + self.terminal.height + 8);
+            self.terminal.x = x.min(max_x).max(8);
+            self.terminal.y = y.min(max_y).max(8);
+        }
         self.log.push(b"settings: loaded");
     }
 
     fn save_settings(&mut self) {
-        let mut buffer = [0u8; 64];
+        let mut buffer = [0u8; 128];
         let mut length = 0;
         push_bytes(&mut buffer, &mut length, b"level=");
         push_number(&mut buffer, &mut length, self.chess.game.level() as u64);
@@ -1379,6 +1411,14 @@ impl Desktop {
         push_number(&mut buffer, &mut length, self.chess.x as u64);
         push_bytes(&mut buffer, &mut length, b"\nchess_y=");
         push_number(&mut buffer, &mut length, self.chess.y as u64);
+        push_bytes(&mut buffer, &mut length, b"\nterm_x=");
+        push_number(&mut buffer, &mut length, self.terminal.x as u64);
+        push_bytes(&mut buffer, &mut length, b"\nterm_y=");
+        push_number(&mut buffer, &mut length, self.terminal.y as u64);
+        push_bytes(&mut buffer, &mut length, b"\nterm_w=");
+        push_number(&mut buffer, &mut length, self.terminal.width as u64);
+        push_bytes(&mut buffer, &mut length, b"\nterm_h=");
+        push_number(&mut buffer, &mut length, self.terminal.height as u64);
         push_bytes(&mut buffer, &mut length, b"\n");
         let result = unsafe {
             syscall4(

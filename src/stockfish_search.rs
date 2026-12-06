@@ -18,5 +18,5 @@ pub fn run() -> bool {
     let status = crate::sched::wait_for_user_exit();
     println!("sfsearch: exited with status {}", status);
     process::destroy(&image);
-    true
+    status == 0
 }

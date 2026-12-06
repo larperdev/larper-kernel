@@ -1,4 +1,4 @@
-.PHONY: all build run test usb-image usb-image-nnue clean
+.PHONY: all build run test test-stockfish usb-image usb-image-nnue clean
 
 all: build
 
@@ -10,6 +10,9 @@ run:
 
 test:
 	./scripts/test.sh
+
+test-stockfish:
+	./scripts/test-stockfish.sh
 
 usb-image:
 	./scripts/build-usb.sh

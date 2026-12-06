@@ -471,7 +471,9 @@ against the Larper SDK, not run as unmodified Linux binaries.
 
 ## Verification
 
-`make test` boots under GRUB + OVMF and requires `SELFTEST: PASS`.  The
+`make test` boots under GRUB + OVMF and requires `SELFTEST: PASS`.
+`make test-stockfish` builds a 256 MiB NNUE image, runs the standard
+51-position depth-6 bench, and requires exactly 59,450 nodes.  The
 userspace desktop has been verified under OVMF/VNC at 800x600 with:
 
 - Win9x-style desktop, taskbar, Start menu, and floating About window

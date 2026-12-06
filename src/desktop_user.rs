@@ -2045,6 +2045,9 @@ impl Desktop {
         screen.text(x + 240, y + 168, b"AP ticks", label);
         let ap_ticks_text = format_number(self.btop_info.ap_ticks, &mut number);
         screen.text(x + 320, y + 168, ap_ticks_text, text);
+        screen.text(x + 400, y + 168, b"AP sw", label);
+        let ap_switches_text = format_number(self.btop_info.ap_switches, &mut number2);
+        screen.text(x + 448, y + 168, ap_switches_text, text);
         screen.text(x + 8, y + 196, b"PID", label);
         screen.text(x + 48, y + 196, b"NAME", label);
         screen.text(x + 168, y + 196, b"KIND", label);

@@ -629,6 +629,7 @@ struct Desktop {
     last_second: u64,
     last_blink: u64,
     cursor_blink: bool,
+    storage_warned: bool,
 }
 
 impl Desktop {
@@ -684,6 +685,7 @@ impl Desktop {
             last_second: u64::MAX,
             last_blink: 0,
             cursor_blink: true,
+            storage_warned: false,
         }
     }
 
@@ -1313,9 +1315,13 @@ impl Desktop {
             )
         };
         if result == u64::MAX {
-            self.log.push(b"game: save failed");
+            if !self.storage_warned {
+                self.log.push(b"storage: save failed");
+                self.storage_warned = true;
+            }
             false
         } else {
+            self.storage_warned = false;
             true
         }
     }
@@ -1450,8 +1456,12 @@ impl Desktop {
             )
         };
         if result == u64::MAX {
-            self.log.push(b"settings: save failed");
+            if !self.storage_warned {
+                self.log.push(b"storage: save failed");
+                self.storage_warned = true;
+            }
         } else {
+            self.storage_warned = false;
             self.log.push(b"settings: saved");
         }
     }
